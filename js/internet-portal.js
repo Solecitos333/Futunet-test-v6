@@ -807,14 +807,6 @@
           return;
         }
 
-        function sanitizePortalInput(val) {
-          if (!val) return '';
-          return String(val)
-            .replace(/<[^>]*>/g, '')
-            .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '')
-            .trim();
-        }
-
         var rawName = document.getElementById('p-hir-name')?.value || '';
         var rawEmail = document.getElementById('p-hir-email')?.value || '';
         var rawPhone = document.getElementById('p-hir-phone')?.value || '';

@@ -512,7 +512,9 @@
         }
 
         // Registrar timestamp de envío para cooldown
-        sessionStorage.setItem(lastReqKey, String(now));
+        try {
+          sessionStorage.setItem(lastReqKey, String(now));
+        } catch (_) {}
 
         showToast('Solicitud enviada exitosamente. Nos pondremos en contacto contigo.', 'success');
         form.reset();

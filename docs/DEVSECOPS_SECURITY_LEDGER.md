@@ -2295,3 +2295,34 @@ python -m unittest test_main.py test_chatbot_api.py
     - 0 errores sintácticos en 129 scripts JS y 0 IDs duplicados en 52 archivos HTML (`node tools/audit-js-quality.cjs`).
     - 0 scripts rotos, 0 hojas de estilo faltantes y 0 referencias ausentes en 52 páginas HTML (`node tools/audit-codebase.cjs`).
     - Validación completa de hosting de producción (`npm run validate`): 52 páginas HTML, 29 hojas de estilo y 787 recursos públicos en `dist/` sin enlaces rotos ni alertas CSP.
+
+### 🛡️ Mantenimiento Diario de Estabilidad & Hardening de Errores Internos (9 de Noviembre de 2026)
+- **Objetivo**: Garantizar resiliencia operativa, estabilidad de navegación, mitigación de fallos DOM/almacenamiento y optimización de flujos asíncronos en la plataforma Futunet sin alterar la identidad estética.
+- **Acciones Implementadas**:
+  - **Módulo de Facturación ERP & Workflows (`js/billing-workflows.js`, `js/facturacion.js`)**:
+    - Estandarizado el uso de `domDocument()` en la generación e impresión de estados de cuenta (`downloadStatement`), blindando la creación dinámica de elementos frente a contextos headless o asíncronos.
+    - Implementadas guardas de seguridad nula en `addInvoiceFormItemRow` y `saveInvoice` para el contenedor `#invoice-form-items-body`.
+    - Optimizado el renderizado de filas en `editQuote` y `convertQuoteFromList` desacoplando el recálculo cuadrático en cascada (`{ skipRecalc: true }` y cómputo global final), mejorando el tiempo de respuesta y protegiendo contra `inv.items` indefinido.
+  - **Módulo de Carrito & Checkout (`js/cart.js`)**:
+    - Protegida la sincronización con Firestore (`syncCartToFirestore`) con bloque `try/catch` en `localStorage.setItem` para evitar excepciones en navegación privada o con cuota restringida.
+    - Blindada la referencia de cupón activo en el desglose final del paso 3 (`activeCoupon?.code || 'Cupón'`) evitando excepciones `TypeError` si el cupón es desaplicado dinámicamente.
+    - Asegurada la asignación de `request_id` en el payload de órdenes con operador de navegación opcional y fallback criptográfico (`form?.dataset?.requestId`).
+  - **Catálogo & Normalización de Parámetros URL (`js/catalog.js`)**:
+    - Sanitizado el rango de precios en inicialización por query params (`state.maxPrice < state.minPrice`), previniendo deadlocks de filtro vacío ante URLs con parámetros invertidos.
+  - **Buzón de Sugerencias (`js/suggestions.js`)**:
+    - Protegida la referencia `FieldValue.serverTimestamp()` con verificación condicional defensiva de `window.firebase.firestore.FieldValue`, previniendo un `ReferenceError` si el SDK no está expuesto globalmente.
+  - **Portal de Internet (`js/internet-portal.js`)**:
+    - Removida la redeclaración duplicada de `sanitizePortalInput` en el ámbito de formularios y blindado el almacenamiento de timestamp de cooldown.
+  - **Panel de Usuario (`js/user-panel.js`)**:
+    - Implementada resolución universal de marcas de tiempo en pedidos y sugerencias soportando objetos Firestore (`seconds`, `_seconds`, `toDate`), números en milisegundos y cadenas ISO.
+    - Blindado el cierre y restauración de foco del modal de detalle de pedidos.
+    - Protegido el almacenamiento local al restaurar carritos guardados.
+  - **Panel Administrativo & Cotizaciones Públicas (`js/admin-panel.js`, `js/public-quote.js`, `js/service-page.js`)**:
+    - Añadida verificación defensiva previa a la invocación de `html2pdf` en reportes de competitividad.
+    - Protegido `sessionStorage` contra bloqueos de almacenamiento en cotizaciones públicas y formularios de servicios B2B.
+- **Métricas de Verificación (Regresión Cero)**:
+  - 403 pruebas automatizadas de frontend aprobadas al 100% (`npm test`).
+  - 54 pruebas unitarias de backend aprobadas al 100% (`python -m unittest discover -s . -p "test_*.py"`).
+  - Total 457 tests pasando con 0 errores.
+  - 0 errores sintácticos en 129 scripts JS y 0 IDs duplicados en 52 archivos HTML.
+  - Validación de hosting de producción al 100% (`npm run validate`) en `dist/` con 787 activos públicos sincronizados.

@@ -221,7 +221,11 @@
       var doc = await db.collection('carts').doc(cartId).get();
       if (!doc.exists) { showToast('Carrito no encontrado', 'error'); return; }
       var cart = doc.data();
-      localStorage.setItem('futunetCatalogCart', JSON.stringify({ items: cart.items || {} }));
+      try {
+        localStorage.setItem('futunetCatalogCart', JSON.stringify({ items: cart.items || {} }));
+      } catch (eStorage) {
+        console.warn('No se pudo almacenar el carrito localmente:', eStorage);
+      }
       window.dispatchEvent(new CustomEvent('futunet-cart-updated'));
       showToast('Carrito cargado. Ve al catálogo para verlo.', 'success');
     } catch (err) {
@@ -322,10 +326,15 @@
         allUserOrders.push(o);
 
         var date = '—';
-        if (o.createdAt && o.createdAt.seconds) {
+        if (o.createdAt && typeof o.createdAt.seconds === 'number') {
           date = new Date(o.createdAt.seconds * 1000).toLocaleDateString('es-DO');
-        } else if (o.createdAt && o.createdAt.toDate) {
+        } else if (o.createdAt && typeof o.createdAt._seconds === 'number') {
+          date = new Date(o.createdAt._seconds * 1000).toLocaleDateString('es-DO');
+        } else if (o.createdAt && typeof o.createdAt.toDate === 'function') {
           date = o.createdAt.toDate().toLocaleDateString('es-DO');
+        } else if (typeof o.createdAt === 'number') {
+          var dNum = new Date(o.createdAt);
+          if (!isNaN(dNum.getTime())) date = dNum.toLocaleDateString('es-DO');
         } else if (typeof o.createdAt === 'string' && o.createdAt.length >= 8) {
           var dO = new Date(o.createdAt);
           if (!isNaN(dO.getTime())) date = dO.toLocaleDateString('es-DO');
@@ -519,11 +528,22 @@
         } catch (eEmail) { }
       }
 
+      function getSugTimestampSeconds(val) {
+        if (!val) return 0;
+        if (typeof val.seconds === 'number') return val.seconds;
+        if (typeof val._seconds === 'number') return val._seconds;
+        if (typeof val.toDate === 'function') return Math.floor(val.toDate().getTime() / 1000);
+        if (typeof val === 'number') return val > 1e11 ? Math.floor(val / 1000) : val;
+        if (typeof val === 'string') {
+          var ms = new Date(val).getTime();
+          return isNaN(ms) ? 0 : Math.floor(ms / 1000);
+        }
+        return 0;
+      }
+
       // Sort by date descending
       items.sort(function (a, b) {
-        var tA = a.createdAt && a.createdAt.seconds ? a.createdAt.seconds : 0;
-        var tB = b.createdAt && b.createdAt.seconds ? b.createdAt.seconds : 0;
-        return tB - tA;
+        return getSugTimestampSeconds(b.createdAt) - getSugTimestampSeconds(a.createdAt);
       });
 
       if (items.length === 0) {
@@ -539,10 +559,9 @@
       var html = '<div style="display:flex; flex-direction:column; gap:16px;">';
       items.forEach(function (item) {
         var dateStr = 'Reciente';
-        if (item.createdAt && item.createdAt.toDate) {
-          dateStr = item.createdAt.toDate().toLocaleDateString('es-DO', { year: 'numeric', month: 'short', day: 'numeric' });
-        } else if (item.createdAt && item.createdAt.seconds) {
-          dateStr = new Date(item.createdAt.seconds * 1000).toLocaleDateString('es-DO', { year: 'numeric', month: 'short', day: 'numeric' });
+        var sugSec = getSugTimestampSeconds(item.createdAt);
+        if (sugSec > 0) {
+          dateStr = new Date(sugSec * 1000).toLocaleDateString('es-DO', { year: 'numeric', month: 'short', day: 'numeric' });
         }
 
         var statusMap = {

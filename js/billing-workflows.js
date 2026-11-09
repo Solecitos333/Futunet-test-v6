@@ -912,13 +912,15 @@ window.ERPBillingWorkflows = (function () {
       return { ...invoice, paid: Math.max(Number(invoice.paidAmount || 0), paid), balance: Math.max(0, Number(invoice.total || 0) - Number(invoice.paidAmount || 0)) };
     });
     const balance = rows.reduce((sum, item) => sum + item.balance, 0);
-    const element = document.createElement('div');
+    const doc = domDocument();
+    if (!doc) return;
+    const element = doc.createElement('div');
     element.className = 'statement-print';
     element.innerHTML = `<h1>Estado de cuenta</h1><p><strong>${escapeHTML(currentSettings().name || companyCode)}</strong></p><p>Cliente: ${escapeHTML(client.name)} · ${escapeHTML(client.rnc || '')}</p><p>Generado: ${escapeHTML(new Date().toLocaleString('es-DO'))}</p>
       <table><thead><tr><th>Documento</th><th>Emisión</th><th>Vencimiento</th><th>Total</th><th>Abonado</th><th>Balance</th><th>Estado</th></tr></thead><tbody>${rows.map(item => `<tr><td>${escapeHTML(item.invoiceNumber)}</td><td>${escapeHTML(dateLabel(item.date))}</td><td>${escapeHTML(dateLabel(item.dueDate))}</td><td>${escapeHTML(money(item.total))}</td><td>${escapeHTML(money(item.paid))}</td><td>${escapeHTML(money(item.balance))}</td><td>${item.balance <= .009 ? 'Saldada' : (Core.isOverdue(item.dueDate, item.balance) ? 'Vencida' : 'Pendiente')}</td></tr>`).join('')}</tbody></table>
       ${payments.length ? `<h2 style="font-size:14px;margin:18px 0 0;">Historial de abonos</h2><table><thead><tr><th>Fecha</th><th>Documento</th><th>Método</th><th>Referencia</th><th>Monto</th></tr></thead><tbody>${payments.sort((a, b) => (asDate(a.timestamp)?.getTime() || 0) - (asDate(b.timestamp)?.getTime() || 0)).map(payment => { const invoice = rows.find(item => item.id === payment.invoiceId); return `<tr><td>${escapeHTML(timeLabel(payment.timestamp))}</td><td>${escapeHTML(invoice ? invoice.invoiceNumber : payment.invoiceId)}</td><td>${escapeHTML(payment.method || '')}</td><td>${escapeHTML(payment.notes || '')}</td><td>${escapeHTML(money(payment.amount))}</td></tr>`; }).join('')}</tbody></table>` : ''}
       <p class="statement-total"><strong>Balance pendiente: ${escapeHTML(money(balance))}</strong></p>`;
-    document.body.appendChild(element);
+    doc.body.appendChild(element);
     try {
       await html2pdf().set({ margin: 10, filename: `Estado_de_cuenta_${String(client.name || 'cliente').replace(/[^a-z0-9]+/gi, '_')}.pdf`, html2canvas: { scale: 2, useCORS: true }, jsPDF: { unit: 'mm', format: 'letter', orientation: 'portrait' } }).from(element).save();
       await recordEvent(clientId, 'statement_downloaded', `Estado de cuenta generado para ${client.name}.`);

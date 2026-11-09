@@ -332,7 +332,11 @@
             }
           }
           cartState.items = merged;
-          window.localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(cartState));
+          try {
+            window.localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(cartState));
+          } catch (storageErr) {
+            console.warn('No se pudo guardar el carrito sincronizado en almacenamiento local:', storageErr);
+          }
           updateCartCount();
           renderCartDrawer();
         }
@@ -768,7 +772,7 @@
       
       ${discountAmount > 0 ? `
         <div class="summary-field" style="color:#2ecc71;">
-          <strong>Descuento (${escapeHTML(activeCoupon.code)}):</strong>
+          <strong>Descuento (${escapeHTML(activeCoupon?.code || 'Cupón')}):</strong>
           <span>-${formatCurrency(discountAmount)}</span>
         </div>
         <div class="summary-field" style="font-size:1.1rem; color:#0A70A2;">
@@ -1628,7 +1632,7 @@
         shipping_address: address,
         shipping_notes: notes,
         payment_method: paymentMethod,
-        request_id: form.dataset.requestId,
+        request_id: form?.dataset?.requestId || (window.crypto?.randomUUID ? window.crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`),
         coupon_code: activeCoupon ? activeCoupon.code : null,
         items: items.map(p => ({
           id: p.id,

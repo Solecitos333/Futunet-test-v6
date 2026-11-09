@@ -4268,6 +4268,9 @@ async function initCatalogApp() {
     state.searchQuery = q || null;
     state.minPrice = Number.isFinite(minParam) && minParam >= 0 ? minParam : 0;
     state.maxPrice = Number.isFinite(maxParam) && maxParam > 0 ? maxParam : 9999999;
+    if (state.maxPrice < state.minPrice) {
+      state.maxPrice = 9999999;
+    }
 
     syncFilterButtons(state.dept);
     syncPriceControlsFromState();

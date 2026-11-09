@@ -326,7 +326,9 @@
         status: 'pending',
         isAnonymous: isAnon,
         refCode: refCode,
-        createdAt: firebase.firestore.FieldValue.serverTimestamp()
+        createdAt: (typeof firebase !== 'undefined' && firebase.firestore && firebase.firestore.FieldValue)
+          ? firebase.firestore.FieldValue.serverTimestamp()
+          : new Date()
       };
 
       if (benefit) suggestionData.benefit = benefit;

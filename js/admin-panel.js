@@ -5464,6 +5464,10 @@
   }
 
   function exportCompetitorsToPDF() {
+    if (typeof html2pdf !== 'function') {
+      showToast('El módulo generador de PDF no se encuentra disponible. Por favor recarga la página.', 'error');
+      return;
+    }
     var element = document.getElementById('competitors-report-area');
     if (!element) {
       showToast('No se encontró el área de impresión del reporte.', 'error');

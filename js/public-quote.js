@@ -132,7 +132,10 @@
 
     // 2. Cooldown de envío (Rate limiting en cliente 10s contra flooding)
     const cooldownKey = 'futunet_last_quote_response_ts';
-    const lastSub = sessionStorage.getItem(cooldownKey);
+    let lastSub = null;
+    try {
+      lastSub = sessionStorage.getItem(cooldownKey);
+    } catch (_) {}
     const now = Date.now();
     if (lastSub && (now - Number(lastSub)) < 10000) {
       const remaining = Math.ceil((10000 - (now - Number(lastSub))) / 1000);
@@ -160,7 +163,9 @@
         responseStatus: status, signerName: name, responseNote: noteVal,
         acceptedTerms: true, respondedAt: serverTime(), updatedAt: serverTime()
       });
-      sessionStorage.setItem(cooldownKey, String(Date.now()));
+      try {
+        sessionStorage.setItem(cooldownKey, String(Date.now()));
+      } catch (_) {}
       showResult(status);
     } catch (error) {
       buttons.forEach(button => { button.disabled = false; });

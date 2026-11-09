@@ -1993,6 +1993,7 @@ window.ERPBilling = (function () {
   // Dynamic row additions in Invoice Creator Form
   function addInvoiceFormItemRow(itemData = null, options = {}) {
     const tbody = document.getElementById('invoice-form-items-body');
+    if (!tbody) return null;
     const tr = document.createElement('tr');
     
     const rowId = 'row-' + Date.now() + '-' + Math.floor(Math.random()*1000);
@@ -2416,7 +2417,7 @@ window.ERPBilling = (function () {
 
     // Check if items table is empty
     const tbody = document.getElementById('invoice-form-items-body');
-    const rows = tbody.querySelectorAll('tr');
+    const rows = tbody ? tbody.querySelectorAll('tr') : [];
     if (rows.length === 0) {
       showToast('Debes agregar al menos un ítem al documento.', 'warning');
       return;
@@ -6942,17 +6943,16 @@ window.ERPBilling = (function () {
 
     // Populate items
     const tbody = document.getElementById('invoice-form-items-body');
-    tbody.innerHTML = '';
+    if (tbody) tbody.innerHTML = '';
 
     if (inv.items && inv.items.length > 0) {
       inv.items.forEach(item => {
-        addInvoiceFormItemRow(item);
+        addInvoiceFormItemRow(item, { skipRecalc: true });
       });
+      calculateInvoiceTotals();
     } else {
       addInvoiceFormItemRow();
     }
-
-    calculateInvoiceFormTotals();
   }
 
   function populateInvoiceForm(source, options = {}) {
@@ -7121,7 +7121,7 @@ window.ERPBilling = (function () {
     if (divisionSelect) divisionSelect.value = inv.division || 'general';
 
     const tbody = document.getElementById('invoice-form-items-body');
-    tbody.innerHTML = '';
+    if (tbody) tbody.innerHTML = '';
 
     const paymentTermsSelect = document.getElementById('form-invoice-payment-terms');
     if (paymentTermsSelect) paymentTermsSelect.value = inv.paymentTerms || inv.paymentTerm || 'Contado';
@@ -7130,7 +7130,8 @@ window.ERPBilling = (function () {
     const discountInput = document.getElementById('form-invoice-discount-pct');
     if (discountInput) discountInput.value = inv.discountPct || 0;
 
-    inv.items.forEach(item => {
+    const sourceItems = Array.isArray(inv.items) ? inv.items : [];
+    sourceItems.forEach(item => {
       addInvoiceFormItemRow({
         productId: item.productId,
         description: item.description,
@@ -7140,9 +7141,10 @@ window.ERPBilling = (function () {
         taxMode: item.taxMode,
         taxRate: item.taxRate,
         discount: item.discount
-      });
+      }, { skipRecalc: true });
     });
-    calculateInvoiceFormTotals();
+    if (!sourceItems.length) addInvoiceFormItemRow();
+    calculateInvoiceTotals();
   }
 
   function openRegisterPaymentFromList(id) {
