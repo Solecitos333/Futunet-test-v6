@@ -1,4 +1,4 @@
-const CACHE_NAME = 'futunet-cache-v66';
+const CACHE_NAME = 'futunet-cache-v67';
 
 // Assets críticos que deben cachearse (verificados como existentes)
 const CRITICAL_ASSETS = [
@@ -192,6 +192,12 @@ const OPTIONAL_ASSETS = [
   './img/productos/catalogo/tplink-omada-eap670-wifi6-ap.webp',
   './img/productos/catalogo/epson-powerlite-l530u-proyector-laser.webp',
   './img/productos/catalogo/apc-easy-ups-srv-6kva-rack-online.webp',
+  './img/productos/catalogo/dahua-tioc-4k-8mp-domo-camara.webp',
+  './img/productos/catalogo/hp-laserjet-pro-mfp-4103fdw-impresora.webp',
+  './img/productos/catalogo/lenovo-thinkpad-l14-gen4-laptop.webp',
+  './img/productos/catalogo/victron-cerbo-gx-monitoreo-solar.webp',
+  './img/productos/catalogo/zkteco-proface-x-terminal-facial.webp',
+  './img/productos/catalogo/uniview-triguard-5mp-domo-camara.webp',
   './marca-cisco.html',
   './marca-dahua.html',
   './marca-dell.html',

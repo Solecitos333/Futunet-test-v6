@@ -148,7 +148,13 @@ const testQueries = [
   'ccr2004',
   'eap670',
   'l530u',
-  'srv6k'];
+  'srv6k',
+  'hdw3849',
+  'mfp4103',
+  'thinkpad l14',
+  'cerbo gx',
+  'proface x',
+  'ipc3615'];
 
 test('Telemetría y Relevancia de Búsquedas en Catálogo Real: todas las consultas clave tienen resultados pertinentes', () => {
   for (const q of testQueries) {
@@ -1193,6 +1199,78 @@ test('Telemetría y Relevancia de Búsquedas en Catálogo Real: todas las consul
       assert.ok(
         /srv\s*6kva|6000va|srv6k/i.test(scored[0].p.title),
         'El producto top para "srv6k" debe ser APC Easy UPS SRV 6kVA'
+      );
+    }
+
+    if (q === 'hdw3849') {
+      assert.strictEqual(
+        scored[0].p.brand,
+        'Dahua',
+        'La búsqueda "hdw3849" debe priorizar la Cámara Domo Dahua TiOC 4K HDW3849'
+      );
+      assert.ok(
+        /hdw3849|tioc/i.test(scored[0].p.title),
+        'El producto top para "hdw3849" debe ser Dahua TiOC 4K HDW3849'
+      );
+    }
+
+    if (q === 'mfp4103') {
+      assert.strictEqual(
+        scored[0].p.brand,
+        'HP',
+        'La búsqueda "mfp4103" debe priorizar la Impresora Multifuncional HP LaserJet Pro MFP 4103fdw'
+      );
+      assert.ok(
+        /4103|mfp/i.test(scored[0].p.title),
+        'El producto top para "mfp4103" debe ser HP LaserJet Pro MFP 4103fdw'
+      );
+    }
+
+    if (q === 'thinkpad l14') {
+      assert.strictEqual(
+        scored[0].p.brand,
+        'Lenovo',
+        'La búsqueda "thinkpad l14" debe priorizar la Laptop Lenovo ThinkPad L14'
+      );
+      assert.ok(
+        /thinkpad\s*l14|l14/i.test(scored[0].p.title),
+        'El producto top para "thinkpad l14" debe ser Lenovo ThinkPad L14'
+      );
+    }
+
+    if (q === 'cerbo gx') {
+      assert.strictEqual(
+        scored[0].p.brand,
+        'Victron Energy',
+        'La búsqueda "cerbo gx" debe priorizar el Centro de Comunicación Victron Cerbo GX'
+      );
+      assert.ok(
+        /cerbo|gx/i.test(scored[0].p.title),
+        'El producto top para "cerbo gx" debe ser Victron Cerbo GX'
+      );
+    }
+
+    if (q === 'proface x') {
+      assert.strictEqual(
+        scored[0].p.brand,
+        'ZKTeco',
+        'La búsqueda "proface x" debe priorizar la Terminal Facial ZKTeco ProFace X'
+      );
+      assert.ok(
+        /proface\s*x|proface/i.test(scored[0].p.title),
+        'El producto top para "proface x" debe ser ZKTeco ProFace X'
+      );
+    }
+
+    if (q === 'ipc3615') {
+      assert.strictEqual(
+        scored[0].p.brand,
+        'Uniview',
+        'La búsqueda "ipc3615" debe priorizar la Cámara Domo Uniview Tri-Guard IPC3615'
+      );
+      assert.ok(
+        /triguard|3615/i.test(scored[0].p.title),
+        'El producto top para "ipc3615" debe ser Uniview Tri-Guard IPC3615'
       );
     }
   }

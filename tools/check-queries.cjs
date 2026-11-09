@@ -315,7 +315,19 @@ const queries = [
   'l530u',
   'proyector epson laser',
   'srv6k',
-  'ups rack apc 6000va'];
+  'ups rack apc 6000va',
+  'hdw3849',
+  'dahua tioc',
+  'mfp4103',
+  'hp 4103',
+  'thinkpad l14',
+  'lenovo l14',
+  'cerbo gx',
+  'victron cerbo',
+  'proface x',
+  'zkteco proface',
+  'ipc3615',
+  'uniview triguard'];
 
 
 for (const q of queries) {

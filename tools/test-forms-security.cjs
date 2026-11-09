@@ -862,7 +862,7 @@ test('Protección de Credenciales e Identificadores Sensibles (OWASP ASVS V2 / V
 test('Seguridad de Service Worker & Protección de Credenciales en Caché', () => {
   const swJs = readJs('sw.js');
   assert.ok(
-    swJs.includes("const CACHE_NAME = 'futunet-cache-v66';"),
+    swJs.includes("const CACHE_NAME = 'futunet-cache-v67';"),
     'sw.js debe estar en la versión futunet-cache-v64'
   );
   assert.ok(

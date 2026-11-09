@@ -2017,6 +2017,54 @@
       "status": "implemented",
       "description": "Sistema de alimentación ininterrumpida de grado crítico para telecomunicaciones y servidores APC by Schneider Electric Easy UPS SRV 6000VA / 6000W 208/240V Online de doble conversión con cero tiempo de transferencia (0 ms), factor de potencia unitario (1.0), formato rack 4U con rieles incluidos, bypass automático y tarjeta de gestión de red SNMP/Web incorporada.",
       "officialResponse": "Aprobado e integrado al catálogo de Energía y Climatización y a marca-schneiderelectric.html el UPS Online Doble Conversión en Rack APC Easy UPS SRV 6kVA / 6kW (SRV6KRILRK) con factor de potencia 1.0, 0 ms de transferencia, tarjeta de monitoreo de red SNMP y garantía oficial Schneider Electric en Santiago."
+    },
+    {
+      "refCode": "SUG-D3849",
+      "title": "Disponibilidad de Cámaras Domo IP 4K 8MP Dahua TiOC 2.0 Full-Color con Disuasión Activa y Audio Bidireccional",
+      "category": "catalog_products",
+      "status": "implemented",
+      "description": "Cámara domo de seguridad IP inteligente Dahua TiOC 2.0 (Tres en Uno) de 8 Megapíxeles (Ultra HD 4K a 30 fps) con tecnología Full-Color de apertura F1.0 a todo color 24/7, disuasión activa con estrobos rojo/azul y sirena de 110 dB, IA WizSense con filtro de humanos/vehículos y audio bidireccional.",
+      "officialResponse": "Aprobado e integrado al catálogo de Seguridad Electrónica y a marca-dahua.html la Cámara Domo IP Dahua TiOC 2.0 4K 8MP (IPC-HDW3849H-AS-PV-S4) con visión nocturna Full-Color a todo color 24/7, disuasión activa con sirena y estrobos, IA WizSense y garantía oficial Dahua en Santiago."
+    },
+    {
+      "refCode": "SUG-H4103",
+      "title": "Disponibilidad de Impresoras Multifuncionales Láser Corporativas HP LaserJet Pro MFP 4103fdw con Red Gigabit y Wi-Fi de Doble Banda",
+      "category": "catalog_products",
+      "status": "implemented",
+      "description": "Impresora multifuncional 4 en 1 monocromática corporativa HP LaserJet Pro MFP 4103fdw con velocidad de 42 ppm, escaneo dúplex automático de una pasada con ADF de 50 hojas, conectividad Gigabit Ethernet, Wi-Fi de doble banda autoreparable y seguridad HP Wolf Pro Security.",
+      "officialResponse": "Aprobado e integrado al catálogo de Equipos de Oficina y a marca-hp.html la Impresora Multifuncional Láser HP LaserJet Pro MFP 4103fdw con velocidad de 42 ppm, escaneo dúplex de una sola pasada, conectividad Wi-Fi/Gigabit, seguridad HP Wolf Pro y 1 año de garantía oficial HP en Santiago."
+    },
+    {
+      "refCode": "SUG-L1404",
+      "title": "Disponibilidad de Laptops Empresariales Ultrarresistentes Lenovo ThinkPad L14 Gen 4 Intel Core i7 con 16 GB RAM y 512 GB SSD",
+      "category": "catalog_products",
+      "status": "implemented",
+      "description": "Computadora portátil corporativa Lenovo ThinkPad L14 Gen 4 probada bajo certificación militar MIL-STD-810H con procesador Intel Core i7-1355U de 10 núcleos, 16 GB RAM DDR4, SSD NVMe de 512 GB, pantalla Full HD de 14 pulgadas antirreflejo, teclado ergonómico con TrackPoint y soporte Premier.",
+      "officialResponse": "Aprobado e integrado al catálogo de Computadoras y Laptops y a marca-lenovo.html la Laptop Corporativa Lenovo ThinkPad L14 Gen 4 con procesador Intel Core i7, 16 GB RAM, 512 GB SSD NVMe, certificación militar MIL-STD-810H y garantía oficial Lenovo Premier Support en Santiago."
+    },
+    {
+      "refCode": "SUG-V7000",
+      "title": "Disponibilidad de Centros de Comunicación y Supervisión Solar Victron Energy Cerbo GX con Conectividad al Portal VRM",
+      "category": "catalog_products",
+      "status": "implemented",
+      "description": "Centro de comunicación y monitoreo de sistemas energéticos solares Victron Energy Cerbo GX con sistema operativo Venus OS, 3 puertos VE.Direct, 2 puertos VE.Can / NMEA 2000, 1 VE.Bus, Ethernet, Wi-Fi, Bluetooth y enlace continuo sin costo al portal Victron Remote Management (VRM).",
+      "officialResponse": "Aprobado e integrado al catálogo de Energía y Climatización y a marca-victron.html el Centro de Comunicación Victron Energy Cerbo GX con puertos VE.Direct, VE.Can, Ethernet, Wi-Fi, Bluetooth y enlace continuo al portal VRM con 5 años de garantía oficial Victron Energy en Santiago."
+    },
+    {
+      "refCode": "SUG-Z8000",
+      "title": "Disponibilidad de Terminales de Control de Acceso y Asistencia Facial ZKTeco ProFace X de Alta Velocidad con Detección a 3 Metros",
+      "category": "catalog_products",
+      "status": "implemented",
+      "description": "Terminal biométrica de control de acceso y asistencia de ultra alta velocidad ZKTeco ProFace X con reconocimiento facial en 0.3 segundos a 3 metros de distancia, capacidad de 30,000 rostros, cámara dual Starlight de 2 MP, algoritmo anti-falsificación, pantalla táctil de 8 pulgadas y certificación IP68/IK04.",
+      "officialResponse": "Aprobado e integrado al catálogo de Seguridad y a marca-zkteco.html la Terminal Biométrica Facial ZKTeco ProFace X con capacidad para 30,000 rostros, reconocimiento ultra veloz en 0.3s, protección IP68/IK04 y garantía oficial ZKTeco en Santiago."
+    },
+    {
+      "refCode": "SUG-U3615",
+      "title": "Disponibilidad de Cámaras Domo IP Uniview Tri-Guard 5MP con Disuasión Activa, Luz Cálida y Audio Bidireccional",
+      "category": "catalog_products",
+      "status": "implemented",
+      "description": "Cámara domo de seguridad IP Uniview Tri-Guard de 5 Megapíxeles (IPC3615SB-ADF28KM-I0) con tecnología LightHunter de alta sensibilidad nocturna, disuasión activa con luz cálida estroboscópica y sirena sonora, prevención inteligente de intrusiones (SIP) y audio bidireccional.",
+      "officialResponse": "Aprobado e integrado al catálogo de Seguridad y a marca-uniview.html la Cámara Domo IP Uniview Tri-Guard 5MP (IPC3615SB-ADF28KM-I0) con tecnología LightHunter, disuasión activa con luz y sonido, micrófono/altavoz y garantía oficial Uniview en Santiago."
     }
   ];
 
