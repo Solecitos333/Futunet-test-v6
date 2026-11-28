@@ -795,7 +795,7 @@ window.ERPBillingWorkflows = (function () {
   }
 
   function outstandingInvoices() {
-    return currentInvoices().filter(item => item.docType === 'invoice' && item.status !== 'cancelled' && Number(item.total || 0) - Number(item.paidAmount || 0) > .009);
+    return currentInvoices().filter(item => item.docType === 'invoice' && item.status !== 'cancelled' && Core.invoiceBalance(item) > .009);
   }
 
   function openReminderDialog(invoiceId = '') {
@@ -860,7 +860,7 @@ window.ERPBillingWorkflows = (function () {
     const invoice = reminder && invoiceById(reminder.invoiceId);
     if (!reminder || !invoice) return;
     const client = clientById(invoice.clientId) || invoice.customerSnapshot || {};
-    const balance = Number(invoice.total || 0) - Number(invoice.paidAmount || 0);
+    const balance = Core.invoiceBalance(invoice);
     const message = `Hola ${invoice.clientName}, te recordamos que la factura ${invoice.invoiceNumber} presenta un balance de ${money(balance)} con vencimiento ${dateLabel(invoice.dueDate)}. Quedamos atentos para ayudarte.`;
     if (reminder.channel === 'whatsapp') {
       const waUrl = `https://wa.me/?text=${encodeURIComponent(message)}`;
@@ -909,7 +909,7 @@ window.ERPBillingWorkflows = (function () {
     const payments = currentPayments().filter(item => invoices.some(invoice => invoice.id === item.invoiceId));
     const rows = invoices.map(invoice => {
       const paid = payments.filter(payment => payment.invoiceId === invoice.id).reduce((sum, payment) => sum + Number(payment.amount || 0), 0);
-      return { ...invoice, paid: Math.max(Number(invoice.paidAmount || 0), paid), balance: Math.max(0, Number(invoice.total || 0) - Number(invoice.paidAmount || 0)) };
+      return { ...invoice, paid: Math.max(Number(invoice.paidAmount || 0), paid), balance: Core.invoiceBalance(invoice) };
     });
     const balance = rows.reduce((sum, item) => sum + item.balance, 0);
     const doc = domDocument();
@@ -990,7 +990,7 @@ window.ERPBillingWorkflows = (function () {
   function loadTemplate(id) {
     const template = templates.find(item => item.id === id);
     if (!template) return;
-    window.ERPBilling.populateInvoiceForm(template.snapshot, { refreshDates: true, title: template.name });
+    window.ERPBilling.populateInvoiceForm(template.snapshot, { asNew: true, refreshDates: true, title: template.name });
     notify('Plantilla cargada como borrador editable.', 'success');
   }
 
@@ -1034,8 +1034,8 @@ window.ERPBillingWorkflows = (function () {
       const lastPayment = currentPayments().filter(payment => payment.invoiceId === invoice.id).map(payment => asDate(payment.timestamp)).filter(Boolean).sort((a, b) => b - a)[0];
       return issued && lastPayment ? Math.max(0, Math.round((lastPayment - issued) / 86400000)) : null;
     }).filter(value => value !== null);
-    const pending = sales.reduce((sum, item) => sum + Math.max(0, Number(item.total || 0) - Number(item.paidAmount || 0)), 0);
-    const overdue = sales.filter(item => Core.isOverdue(item.dueDate, Number(item.total || 0) - Number(item.paidAmount || 0))).reduce((sum, item) => sum + Math.max(0, Number(item.total || 0) - Number(item.paidAmount || 0)), 0);
+    const pending = sales.reduce((sum, item) => sum + Core.invoiceBalance(item), 0);
+    const overdue = sales.filter(item => Core.isOverdue(item.dueDate, Core.invoiceBalance(item))).reduce((sum, item) => sum + Core.invoiceBalance(item), 0);
     const kpiConv = doc.getElementById('commercial-kpi-conversion');
     if (kpiConv) kpiConv.textContent = quotes.length ? `${((converted / quotes.length) * 100).toFixed(1)}%` : 'Sin cotizaciones';
     const kpiMargin = doc.getElementById('commercial-kpi-margin');

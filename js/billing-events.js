@@ -5,7 +5,7 @@
   const allowedMethods = {
     ERPBilling: new Set([
       'initDashboard', 'exportInvoicesToCSV', 'exportDGII607ToCSV', 'exportDGII608',
-      'openNewInvoiceForm', 'switchSubTab', 'renderInvoicesTable', 'saveInvoice',
+      'openNewInvoiceForm', 'switchSubTab', 'renderInvoicesTable', 'applyInvoiceFilters', 'saveInvoice',
       'handleDocTypeChange', 'searchClientAutocomplete', 'searchClientByRnc',
       'handleNcfTypeChange', 'removeAllRowTaxes', 'restoreAllRowTaxes', 'addInvoiceFormItemRow',
       'calculateInvoiceFormTotals', 'handleCashSessionAction', 'clearPosCart',

@@ -304,6 +304,21 @@
     return { amount: roundMoney(tax), rate: net > 0 ? tax / net * 100 : 0, mode: 'amount' };
   }
 
+  // Total neto de una factura tras notas de débito (+) y de crédito (-).
+  function invoiceNetTotal(invoice) {
+    const doc = invoice || {};
+    return roundMoney(toNumber(doc.total) + toNumber(doc.debitedAmount) - toNumber(doc.creditedAmount));
+  }
+
+  // Balance pendiente real: neto menos lo cobrado efectivamente (cobros menos
+  // devoluciones). Las notas de crédito/débito no tienen balance propio.
+  function invoiceBalance(invoice) {
+    const doc = invoice || {};
+    if (doc.docType === 'credit_note' || doc.docType === 'debit_note') return 0;
+    const effectivePaid = toNumber(doc.paidAmount) - toNumber(doc.refundedAmount);
+    return Math.max(0, roundMoney(invoiceNetTotal(doc) - effectivePaid));
+  }
+
   function paymentStatus(total, paidAmount) {
     const totalValue = Math.max(0, roundMoney(total));
     const paid = Math.max(0, roundMoney(paidAmount));
@@ -675,6 +690,8 @@
     assertNcfRangeAvailable,
     resolveLineTax,
     paymentStatus,
+    invoiceNetTotal,
+    invoiceBalance,
     normalizeTableName,
     normalizeRestaurantTables,
     restaurantItemsFingerprint,

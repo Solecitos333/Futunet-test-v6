@@ -256,3 +256,17 @@ test('normalización de Futunet y eslogan comercial en emisión de facturas y co
   const defaultSlogan = 'La Tecnología del Futuro';
   assert.equal(defaultSlogan, 'La Tecnología del Futuro');
 });
+
+test('balance neto considera notas de crédito, débito y devoluciones', () => {
+  const invoice = { docType: 'invoice', total: 1000, debitedAmount: 200, creditedAmount: 300, paidAmount: 500, refundedAmount: 100 };
+  assert.equal(core.invoiceNetTotal(invoice), 900);
+  assert.equal(core.invoiceBalance(invoice), 500);
+  assert.equal(core.invoiceBalance({ docType: 'invoice', total: 118, creditedAmount: 118 }), 0);
+  assert.equal(core.invoiceBalance({ docType: 'credit_note', total: 50 }), 0);
+  assert.equal(core.invoiceBalance({ docType: 'invoice', total: 100, paidAmount: 150 }), 0);
+});
+
+test('totales POS redondean por línea igual que la factura guardada', () => {
+  const items = [1, 2, 3].map(() => ({ price: 10.02, qty: 1, discount: 0, taxMode: 'rate', taxRate: 18 }));
+  assert.equal(core.calculateInvoiceTotals(items, 0).total, 35.46);
+});

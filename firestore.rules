@@ -222,7 +222,7 @@ service cloud.firestore {
              data.subtotal is number && data.subtotal >= 0 &&
              data.itbis is number && data.itbis >= 0 &&
              data.total is number && data.total > 0 &&
-             data.paidAmount is number && data.paidAmount >= 0 && data.paidAmount <= data.total + 0.01 &&
+             data.paidAmount is number && data.paidAmount >= 0 && data.paidAmount <= data.total + data.get('debitedAmount', 0) + 0.01 &&
              data.status in ['pending', 'partial', 'unpaid', 'paid', 'cancelled', 'quote', 'proforma', 'converted', 'issued', 'credited'] &&
              (!('notes' in data) || (data.notes is string && data.notes.size() <= 1000)) &&
              data.ncf is string && data.ncf.size() <= 19 &&
@@ -1023,7 +1023,7 @@ service cloud.firestore {
         (isCreaticosOperator() && isPaymentOnlyInvoiceUpdate() &&
           existsAfter(/databases/$(database)/documents/creaticos_payments/$(request.resource.data.lastPaymentId)) &&
           getAfter(/databases/$(database)/documents/creaticos_payments/$(request.resource.data.lastPaymentId)).data.invoiceId == invoiceId &&
-          getAfter(/databases/$(database)/documents/creaticos_payments/$(request.resource.data.lastPaymentId)).data.amount == request.resource.data.paidAmount - resource.data.paidAmount)
+          math.abs(getAfter(/databases/$(database)/documents/creaticos_payments/$(request.resource.data.lastPaymentId)).data.amount - (request.resource.data.paidAmount - resource.data.paidAmount)) < 0.005)
       );
       allow delete: if false;
     }
@@ -1037,11 +1037,11 @@ service cloud.firestore {
       allow create: if isCreaticosOperator() && isValidBillingPayment() && request.resource.data.companyCode == 'CREATICOS' &&
                        existsAfter(/databases/$(database)/documents/creaticos_invoices/$(request.resource.data.invoiceId)) &&
                        getAfter(/databases/$(database)/documents/creaticos_invoices/$(request.resource.data.invoiceId)).data.lastPaymentId == paymentId &&
-                       getAfter(/databases/$(database)/documents/creaticos_invoices/$(request.resource.data.invoiceId)).data.paidAmount ==
-                         request.resource.data.amount +
+                       math.abs(getAfter(/databases/$(database)/documents/creaticos_invoices/$(request.resource.data.invoiceId)).data.paidAmount -
+                         (request.resource.data.amount +
                          (exists(/databases/$(database)/documents/creaticos_invoices/$(request.resource.data.invoiceId))
                            ? get(/databases/$(database)/documents/creaticos_invoices/$(request.resource.data.invoiceId)).data.paidAmount
-                           : 0);
+                           : 0))) < 0.005;
       allow update, delete: if false;
     }
     match /creaticos_inventory_movements/{movementId} {
@@ -1181,7 +1181,7 @@ service cloud.firestore {
         (isFutunetOperator() && isPaymentOnlyInvoiceUpdate() &&
           existsAfter(/databases/$(database)/documents/futunet_payments/$(request.resource.data.lastPaymentId)) &&
           getAfter(/databases/$(database)/documents/futunet_payments/$(request.resource.data.lastPaymentId)).data.invoiceId == invoiceId &&
-          getAfter(/databases/$(database)/documents/futunet_payments/$(request.resource.data.lastPaymentId)).data.amount == request.resource.data.paidAmount - resource.data.paidAmount)
+          math.abs(getAfter(/databases/$(database)/documents/futunet_payments/$(request.resource.data.lastPaymentId)).data.amount - (request.resource.data.paidAmount - resource.data.paidAmount)) < 0.005)
       );
       allow delete: if false;
     }
@@ -1195,11 +1195,11 @@ service cloud.firestore {
       allow create: if isFutunetOperator() && isValidBillingPayment() && request.resource.data.companyCode == 'FUTUNETSRL' &&
                        existsAfter(/databases/$(database)/documents/futunet_invoices/$(request.resource.data.invoiceId)) &&
                        getAfter(/databases/$(database)/documents/futunet_invoices/$(request.resource.data.invoiceId)).data.lastPaymentId == paymentId &&
-                       getAfter(/databases/$(database)/documents/futunet_invoices/$(request.resource.data.invoiceId)).data.paidAmount ==
-                         request.resource.data.amount +
+                       math.abs(getAfter(/databases/$(database)/documents/futunet_invoices/$(request.resource.data.invoiceId)).data.paidAmount -
+                         (request.resource.data.amount +
                          (exists(/databases/$(database)/documents/futunet_invoices/$(request.resource.data.invoiceId))
                            ? get(/databases/$(database)/documents/futunet_invoices/$(request.resource.data.invoiceId)).data.paidAmount
-                           : 0);
+                           : 0))) < 0.005;
       allow update, delete: if false;
     }
     match /futunet_inventory_movements/{movementId} {
@@ -1319,7 +1319,7 @@ service cloud.firestore {
         (isPanitasOperator() && isPaymentOnlyInvoiceUpdate() &&
           existsAfter(/databases/$(database)/documents/panitas_payments/$(request.resource.data.lastPaymentId)) &&
           getAfter(/databases/$(database)/documents/panitas_payments/$(request.resource.data.lastPaymentId)).data.invoiceId == invoiceId &&
-          getAfter(/databases/$(database)/documents/panitas_payments/$(request.resource.data.lastPaymentId)).data.amount == request.resource.data.paidAmount - resource.data.paidAmount)
+          math.abs(getAfter(/databases/$(database)/documents/panitas_payments/$(request.resource.data.lastPaymentId)).data.amount - (request.resource.data.paidAmount - resource.data.paidAmount)) < 0.005)
       );
       allow delete: if false;
     }
@@ -1333,11 +1333,11 @@ service cloud.firestore {
       allow create: if isPanitasOperator() && isValidBillingPayment() && request.resource.data.companyCode == 'PANITAS' &&
                        existsAfter(/databases/$(database)/documents/panitas_invoices/$(request.resource.data.invoiceId)) &&
                        getAfter(/databases/$(database)/documents/panitas_invoices/$(request.resource.data.invoiceId)).data.lastPaymentId == paymentId &&
-                       getAfter(/databases/$(database)/documents/panitas_invoices/$(request.resource.data.invoiceId)).data.paidAmount ==
-                         request.resource.data.amount +
+                       math.abs(getAfter(/databases/$(database)/documents/panitas_invoices/$(request.resource.data.invoiceId)).data.paidAmount -
+                         (request.resource.data.amount +
                          (exists(/databases/$(database)/documents/panitas_invoices/$(request.resource.data.invoiceId))
                            ? get(/databases/$(database)/documents/panitas_invoices/$(request.resource.data.invoiceId)).data.paidAmount
-                           : 0);
+                           : 0))) < 0.005;
       allow update, delete: if false;
     }
     match /panitas_inventory_movements/{movementId} {
@@ -1454,7 +1454,9 @@ service cloud.firestore {
     // Enlaces públicos con token aleatorio para revisar y responder cotizaciones.
     match /public_quote_links/{token} {
       allow get: if token.matches('^[a-f0-9]{48}$');
-      allow list: if isCreaticosOperator() || isFutunetOperator() || isPanitasOperator();
+      allow list: if (isCreaticosOperator() && resource.data.companyCode == 'CREATICOS') ||
+                     (isFutunetOperator() && resource.data.companyCode == 'FUTUNETSRL') ||
+                     (isPanitasOperator() && resource.data.companyCode == 'PANITAS');
       allow create: if token.matches('^[a-f0-9]{48}$') && (
         (isCreaticosOperator() && isValidPublicQuoteCreate('CREATICOS')) ||
         (isFutunetOperator() && isValidPublicQuoteCreate('FUTUNETSRL')) ||
@@ -1462,6 +1464,7 @@ service cloud.firestore {
       ) && request.resource.data.createdAt == request.time && request.resource.data.updatedAt == request.time;
       allow update: if isValidPublicQuoteResponse() || (
         token.matches('^[a-f0-9]{48}$') && request.resource.data.sourceDocumentId == resource.data.sourceDocumentId &&
+        request.resource.data.companyCode == resource.data.companyCode &&
         request.resource.data.createdAt == resource.data.createdAt && request.resource.data.createdBy == resource.data.createdBy &&
         request.resource.data.updatedAt == request.time && preservesFinalPublicQuoteResponse() && (
           (isCreaticosOperator() && isValidPublicQuoteCreate('CREATICOS')) ||
@@ -1469,7 +1472,9 @@ service cloud.firestore {
           (isPanitasOperator() && isValidPublicQuoteCreate('PANITAS'))
         )
       );
-      allow delete: if isCreaticosAdmin() || isFutunetAdmin() || isPanitasAdmin();
+      allow delete: if (isCreaticosAdmin() && resource.data.companyCode == 'CREATICOS') ||
+                       (isFutunetAdmin() && resource.data.companyCode == 'FUTUNETSRL') ||
+                       (isPanitasAdmin() && resource.data.companyCode == 'PANITAS');
     }
 
     // ─── IMMUTABLE AUDIT LOG ───

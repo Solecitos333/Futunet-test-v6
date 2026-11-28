@@ -107,11 +107,11 @@ window.ERPExtensions = (function () {
       const snapshot = await db().collection(`${prefix}_invoices`).orderBy('createdAt', 'desc').limit(1000).get();
       const today = parseDate(localDate());
       const rows = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })).filter(item =>
-        item.docType === 'invoice' && item.status !== 'cancelled' && Number(item.total || 0) - Number(item.paidAmount || 0) > 0.009
+        item.docType === 'invoice' && item.status !== 'cancelled' && window.ERPBillingCore.invoiceBalance(item) > 0.009
       ).map(item => {
         const due = parseDate(item.dueDate);
         const ageDays = due ? Math.max(0, Math.floor((today.getTime() - due.getTime()) / 86400000)) : 0;
-        const balance = Math.round((Number(item.total || 0) - Number(item.paidAmount || 0)) * 100) / 100;
+        const balance = window.ERPBillingCore.invoiceBalance(item);
         const bucket = ageDays <= 30 ? '0-30 días' : (ageDays <= 60 ? '31-60 días' : (ageDays <= 90 ? '61-90 días' : '+90 días'));
         return { ...item, ageDays, bucket, balance };
       }).sort((a, b) => b.ageDays - a.ageDays);
@@ -179,10 +179,11 @@ window.ERPExtensions = (function () {
 
   async function savePurchase(event) {
     event.preventDefault();
-    const form = event.currentTarget;
-    const submit = form.querySelector('[type="submit"]');
-    if (submit.disabled) return;
-    submit.disabled = true;
+    // El enrutador delega desde document: el formulario real es el destino del evento.
+    const form = (event.target && event.target.closest && event.target.closest('form')) || event.target;
+    const submit = form && form.querySelector ? form.querySelector('[type="submit"]') : null;
+    if (submit && submit.disabled) return;
+    if (submit) submit.disabled = true;
     try {
       const supplierRnc = (document.getElementById('purchase-supplier-rnc')?.value || '').replace(/\D/g, '');
       const ncf = (document.getElementById('purchase-ncf')?.value || '').trim().toUpperCase();
@@ -265,7 +266,7 @@ window.ERPExtensions = (function () {
           timestamp: serverTime()
         });
       });
-      form.reset();
+      if (form && typeof form.reset === 'function') form.reset();
       setDefaultDates();
       updatePurchaseItbisAdvance();
       notify('Compra registrada y agregada al control 606.', 'success');
@@ -273,7 +274,7 @@ window.ERPExtensions = (function () {
     } catch (error) {
       notify(error.message, 'error');
     } finally {
-      submit.disabled = false;
+      if (submit) submit.disabled = false;
     }
   }
 
@@ -364,7 +365,9 @@ window.ERPExtensions = (function () {
 
   async function saveBankMovement(event) {
     event.preventDefault();
-    const submit = event.currentTarget ? event.currentTarget.querySelector('[type="submit"]') : null;
+    const form = (event.target && event.target.closest && event.target.closest('form')) || null;
+    const submit = form ? form.querySelector('[type="submit"]') : null;
+    if (submit && submit.disabled) return;
     if (submit) submit.disabled = true;
     try {
       const amount = Number(document.getElementById('bank-amount')?.value || 0);
@@ -382,11 +385,12 @@ window.ERPExtensions = (function () {
         createdAt: serverTime(),
         updatedAt: serverTime()
       });
-      event.currentTarget.reset(); setDefaultDates();
+      if (form) form.reset();
+      setDefaultDates();
       notify('Movimiento bancario registrado.', 'success');
       await loadBanking();
     } catch (error) { notify(error.message, 'error'); }
-    finally { submit.disabled = false; }
+    finally { if (submit) submit.disabled = false; }
   }
 
   async function reconcileBankMovement(id) {
@@ -431,15 +435,18 @@ window.ERPExtensions = (function () {
       const products = productSnapshots.flatMap(snapshot => snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })));
       const today = parseDate(localDate());
       const inSevenDays = new Date(today.getTime() + 7 * 86400000);
-      const overdueInvoices = invoices.filter(item => item.docType === 'invoice' && item.status !== 'cancelled' && Number(item.total || 0) > Number(item.paidAmount || 0) && parseDate(item.dueDate) < today);
-      const dueSoonInvoices = invoices.filter(item => item.docType === 'invoice' && item.status !== 'cancelled' && Number(item.total || 0) > Number(item.paidAmount || 0) && parseDate(item.dueDate) >= today && parseDate(item.dueDate) <= inSevenDays);
-      const overduePurchases = purchaseRows.filter(item => item.status === 'pending' && parseDate(item.dueDate) < today);
+      // Sin fecha de vencimiento no se considera vencida (null < fecha es true en JS).
+      const dueOf = item => parseDate(item.dueDate);
+      const owes = item => item.docType === 'invoice' && item.status !== 'cancelled' && window.ERPBillingCore.invoiceBalance(item) > 0.009;
+      const overdueInvoices = invoices.filter(item => owes(item) && dueOf(item) && dueOf(item) < today);
+      const dueSoonInvoices = invoices.filter(item => owes(item) && dueOf(item) && dueOf(item) >= today && dueOf(item) <= inSevenDays);
+      const overduePurchases = purchaseRows.filter(item => item.status === 'pending' && dueOf(item) && dueOf(item) < today);
       const lowStock = products.filter(item => item.isActive !== false && item.stock != null && Number(item.stock) <= 5);
       const missingNcf = invoices.filter(item => item.docType === 'invoice' && item.status !== 'cancelled' && !item.ncf);
       const stats = document.getElementById('erp-alert-stats');
       if (stats) stats.innerHTML = [statCard('CxC vencidas', String(overdueInvoices.length), 'orange'), statCard('Vencen en 7 días', String(dueSoonInvoices.length), 'blue'), statCard('CxP vencidas', String(overduePurchases.length), 'orange'), statCard('Stock bajo', String(lowStock.length), 'orange')].join('');
       const groups = [
-        ['Cuentas por cobrar vencidas', overdueInvoices, item => `${item.invoiceNumber} · ${item.clientName} · ${money(Number(item.total || 0) - Number(item.paidAmount || 0))}`],
+        ['Cuentas por cobrar vencidas', overdueInvoices, item => `${item.invoiceNumber} · ${item.clientName} · ${money(window.ERPBillingCore.invoiceBalance(item))}`],
         ['Facturas próximas a vencer', dueSoonInvoices, item => `${item.invoiceNumber} · vence ${formatDate(item.dueDate)}`],
         ['Cuentas por pagar vencidas', overduePurchases, item => `${item.supplierName} · ${item.ncf} · ${money(item.total)}`],
         ['Inventario bajo o agotado', lowStock, item => `${item.name || item.title || item.id} · stock ${Number(item.stock || 0)}`],

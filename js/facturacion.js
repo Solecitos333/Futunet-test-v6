@@ -321,6 +321,24 @@ window.ERPBilling = (function () {
   let editingInvoiceId = null;
   let editingInvoiceNumber = null;
   let conversionSourceId = null;
+  let invoiceRowSequence = 0;
+  const inFlightActions = new Set();
+
+  // Evita dobles envíos (doble clic o Enter repetido) en operaciones que
+  // mueven dinero o caja: solo una ejecución por clave a la vez.
+  async function runExclusive(key, event, task) {
+    if (inFlightActions.has(key)) return undefined;
+    inFlightActions.add(key);
+    const form = event && event.target && typeof event.target.querySelector === 'function' ? event.target : null;
+    const submitter = (event && event.submitter) || (form ? form.querySelector('[type="submit"]') : null);
+    if (submitter) submitter.disabled = true;
+    try {
+      return await task();
+    } finally {
+      inFlightActions.delete(key);
+      if (submitter) submitter.disabled = false;
+    }
+  }
   let isInitializingForm = false;
 
   // Security Context
@@ -1037,7 +1055,7 @@ window.ERPBilling = (function () {
       }
       await Promise.all(tasks);
       renderInvoicesTable();
-      initDashboard();
+      initDashboard({ keepPanel: true });
       if (window.ERPBillingWorkflows) window.ERPBillingWorkflows.refreshKpis();
       showToast('Se agregó el siguiente bloque del historial.', 'success');
     } catch (error) {
@@ -1232,6 +1250,8 @@ window.ERPBilling = (function () {
         lookupTimeout = setTimeout(async function() {
           try {
             const data = await lookupRncSecure(cleanRnc);
+            // Ignora respuestas tardías si el usuario ya cambió el RNC.
+            if (rncEl.value.replace(/[^0-9]/g, '') !== cleanRnc) return;
             if (data && !data.error && data.nombre_razon_social) {
               const nombre = data.nombre_razon_social;
               const nombreComercial = data.nombre_comercial ? ` (${data.nombre_comercial})` : '';
@@ -1241,15 +1261,17 @@ window.ERPBilling = (function () {
               sugBox.style.border = '1px solid rgba(16, 185, 129, 0.2)';
               sugBox.style.color = '#10b981';
               sugBox.innerHTML = `💡 DGII: ${escapeHTML(fullName)} <span style="text-decoration:underline;margin-left:5px;color:var(--primary);">[Haga clic aquí para autocompletar]</span>`;
-              sugBox.addEventListener('click', function() {
+              // Asignación única: reemplaza el manejador de la consulta anterior.
+              sugBox.onclick = function() {
                 const nameEl = document.getElementById(cfg.nameId);
                 const idEl = document.getElementById(cfg.idId);
                 if (nameEl) nameEl.value = fullName;
                 if (idEl) idEl.value = 'custom';
                 rncEl.value = data.cedula_rnc || rncEl.value;
                 sugBox.style.display = 'none';
-              });
+              };
             } else {
+              sugBox.onclick = null;
               sugBox.style.background = 'rgba(239, 68, 68, 0.1)';
               sugBox.style.border = '1px solid rgba(239, 68, 68, 0.2)';
               sugBox.style.color = '#ef4444';
@@ -1353,8 +1375,9 @@ window.ERPBilling = (function () {
     return amount;
   }
 
-  function initDashboard() {
-    switchPanel('dashboard');
+  function initDashboard(options) {
+    // Solo navega al dashboard cuando no se pide refrescar en segundo plano.
+    if (!(options && options.keepPanel === true)) switchPanel('dashboard');
 
     const windowRange = dashboardDateWindow();
     const periodDocuments = invoices.filter(document =>
@@ -1624,6 +1647,20 @@ window.ERPBilling = (function () {
   // ═══════════════════════════════════════════
   // 2. FACTURAS (INVOICES) CRUD & LOGIC
   // ═══════════════════════════════════════════
+  let invoiceFilterTimer = null;
+
+  // Cambiar un filtro, el orden o la búsqueda vuelve a la página 1. La
+  // búsqueda por texto espera a que el usuario deje de escribir.
+  function applyInvoiceFilters(mode) {
+    invoiceCurrentPage = 1;
+    clearTimeout(invoiceFilterTimer);
+    if (mode === 'debounce') {
+      invoiceFilterTimer = setTimeout(renderInvoicesTable, 200);
+      return;
+    }
+    renderInvoicesTable();
+  }
+
   function renderInvoicesTable() {
     switchPanel('invoices');
 
@@ -1645,7 +1682,12 @@ window.ERPBilling = (function () {
           const balanceValue = invoiceBalance(inv);
           matchStatus = BillingCore.isOverdue(inv.dueDate, balanceValue);
         } else if (statusFilter === 'pending') {
-          matchStatus = (inv.status === 'pending' || inv.status === 'unpaid') && invoiceBalance(inv) > 0;
+          // Toda factura con deuda abierta, incluidas las de abono parcial.
+          matchStatus = inv.docType === 'invoice' && ['pending', 'unpaid', 'partial'].includes(inv.status) && invoiceBalance(inv) > 0;
+        } else if (statusFilter === 'unpaid') {
+          // Ventas a crédito: POS a crédito y facturas con términos de crédito.
+          matchStatus = inv.docType === 'invoice' && inv.status !== 'cancelled' &&
+            (inv.status === 'unpaid' || BillingCore.isCreditTerms(inv.paymentTerms)) && invoiceBalance(inv) > 0;
         } else {
           matchStatus = inv.status === statusFilter;
         }
@@ -1773,6 +1815,10 @@ window.ERPBilling = (function () {
         statusBadge = '<span class="admin-badge badge-cancelled">Anulada</span>';
       } else if (inv.status === 'converted') {
         statusBadge = '<span class="admin-badge badge-converted">Convertida</span>';
+      } else if (inv.status === 'credited') {
+        statusBadge = '<span class="admin-badge badge-credit">Acreditada</span>';
+      } else if (inv.status) {
+        statusBadge = `<span class="admin-badge badge-pending">${escapeHTML(inv.status)}</span>`;
       }
 
       const balance = invoiceBalance(inv);
@@ -1793,9 +1839,9 @@ window.ERPBilling = (function () {
           </button>
       `;
 
-      if (inv.status !== 'cancelled' && inv.status !== 'converted' && !isFiscalAdjustment(inv)) {
+      if (inv.status !== 'cancelled' && inv.status !== 'converted' && inv.status !== 'credited' && !isFiscalAdjustment(inv)) {
         const canEdit = ((inv.docType === 'quote' || inv.docType === 'proforma') && !['accepted', 'converted'].includes(inv.workflowStatus)) ||
-          (inv.docType === 'invoice' && !inv.ncf && Number(inv.paidAmount || 0) === 0);
+          (inv.docType === 'invoice' && !inv.ncf && !inv.inventoryPostedAt && Number(inv.paidAmount || 0) === 0);
         if (canEdit) actionsHtml += `
           <button class="table-btn table-btn-secondary" title="Editar" data-erp-click="ERPBilling.editQuote('${escapeAttr(inv.id)}')">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 1 1 3 3L12 15l-4 1 1-4Z"/></svg>
@@ -1837,7 +1883,7 @@ window.ERPBilling = (function () {
         <td>${escapeHTML(formatDate(inv.date))}</td>
         <td>${escapeHTML(formatDate(inv.dueDate))}</td>
         <td>${inv.ncf ? escapeHTML(inv.ncf) : '<span style="color:#cbd5e1;font-size:0.8rem;">Ninguno</span>'}</td>
-        <td title="${Number(inv.creditedAmount || 0) || Number(inv.debitedAmount || 0) ? 'Total neto después de ajustes fiscales' : 'Total del documento'}">${escapeHTML(formatMoney(isFiscalAdjustment(inv) ? inv.total : invoiceNetTotal(inv)))}</td>
+        <td style="white-space:nowrap;" title="${Number(inv.creditedAmount || 0) || Number(inv.debitedAmount || 0) ? 'Total neto después de ajustes fiscales' : 'Total del documento'}">${escapeHTML(formatMoney(isFiscalAdjustment(inv) ? inv.total : invoiceNetTotal(inv)))}</td>
         <td>${statusBadge}</td>
         <td>${actionsHtml}</td>
       `;
@@ -1996,7 +2042,8 @@ window.ERPBilling = (function () {
     if (!tbody) return null;
     const tr = document.createElement('tr');
     
-    const rowId = 'row-' + Date.now() + '-' + Math.floor(Math.random()*1000);
+    invoiceRowSequence += 1;
+    const rowId = 'row-' + Date.now() + '-' + invoiceRowSequence;
     tr.id = rowId;
 
     let rowTaxAmount = 0.00;
@@ -2014,12 +2061,16 @@ window.ERPBilling = (function () {
       taxPercent = resolvedTax.rate;
     }
 
-    const prodId = itemData ? (itemData.productId || itemData.code || 'custom') : 'custom';
+    const prodId = escapeAttr(String(itemData ? (itemData.productId || itemData.code || 'custom') : 'custom'));
     const prodDesc = itemData ? escapeAttr(itemData.description || '') : '';
     const unitCostAttr = itemData && itemData.unitCost != null ? escapeAttr(String(itemData.unitCost)) : '';
-    const priceVal = itemData && itemData.price != null ? itemData.price : '0.00';
-    const qtyVal = itemData && itemData.qty != null ? itemData.qty : '1';
-    const discVal = itemData && itemData.discount != null ? itemData.discount : '0';
+    const numericAttr = (value, fallback) => {
+      const parsed = Number(value);
+      return value != null && value !== '' && Number.isFinite(parsed) ? String(parsed) : fallback;
+    };
+    const priceVal = numericAttr(itemData && itemData.price, '0.00');
+    const qtyVal = numericAttr(itemData && itemData.qty, '1');
+    const discVal = numericAttr(itemData && itemData.discount, '0');
 
     const linePrice = Number(priceVal) || 0;
     const lineQty = Number(qtyVal) || 0;
@@ -2809,6 +2860,10 @@ window.ERPBilling = (function () {
       showToast('No se puede anular una factura con cobros. Registra primero la devolución o nota de crédito correspondiente.', 'danger');
       return;
     }
+    if (Number(invoice.creditedAmount || 0) > 0 || Number(invoice.debitedAmount || 0) > 0 || invoice.status === 'credited') {
+      showToast('No se puede anular una factura con notas de crédito o débito vinculadas.', 'danger');
+      return;
+    }
     let actualNumber = number || invoice.invoiceNumber || 'desconocida';
     if (!await confirmAction(`¿Deseas anular la factura ${actualNumber}? Se registrará en la auditoría y no podrá revertirse.`, {
       title: 'Anular factura',
@@ -2841,6 +2896,9 @@ window.ERPBilling = (function () {
           throw new Error('La factura tiene cobros registrados y no puede anularse directamente.');
         }
         if (freshInvoice.inventoryReversedAt) throw new Error('El inventario de esta factura ya fue reversado.');
+        if (Number(freshInvoice.creditedAmount || 0) > 0 || Number(freshInvoice.debitedAmount || 0) > 0 || freshInvoice.creditRestockedAt || freshInvoice.status === 'credited') {
+          throw new Error('La factura tiene notas de crédito o débito vinculadas y no puede anularse directamente.');
+        }
 
         const stockDocuments = [];
         for (const effect of (Array.isArray(freshInvoice.inventoryEffects) ? freshInvoice.inventoryEffects : [])) {
@@ -2915,7 +2973,7 @@ window.ERPBilling = (function () {
       showToast('La factura debe tener un NCF físico válido para emitir una nota relacionada.', 'warning');
       return;
     }
-    const remainingCredit = Math.max(0, BillingCore.roundMoney(Number(invoice.total || 0) - Number(invoice.creditedAmount || 0)));
+    const remainingCredit = Math.max(0, invoiceNetTotal(invoice));
     setVal('fiscal-adjustment-invoice-id', invoiceId);
     setVal('fiscal-adjustment-type', 'credit_note');
     setVal('fiscal-adjustment-date', BillingCore.toLocalDateInput());
@@ -2941,7 +2999,7 @@ window.ERPBilling = (function () {
     const amountInput = document.getElementById('fiscal-adjustment-amount');
     const options = document.getElementById('credit-note-options');
     const limit = document.getElementById('fiscal-adjustment-limit');
-    const remainingCredit = Math.max(0, BillingCore.roundMoney(Number(invoice.total || 0) - Number(invoice.creditedAmount || 0)));
+    const remainingCredit = Math.max(0, invoiceNetTotal(invoice));
     if (type === 'credit_note') {
       options.style.display = 'block';
       amountInput.max = remainingCredit.toFixed(2);
@@ -3003,7 +3061,7 @@ window.ERPBilling = (function () {
         const credited = Number(original.creditedAmount || 0);
         const debited = Number(original.debitedAmount || 0);
         const refunded = Number(original.refundedAmount || 0);
-        const remainingCredit = BillingCore.roundMoney(Number(original.total || 0) - credited);
+        const remainingCredit = BillingCore.roundMoney(Number(original.total || 0) + debited - credited);
         if (type === 'credit_note' && amount > remainingCredit + 0.01) {
           throw new Error(`El monto supera el crédito disponible de ${formatMoney(remainingCredit)}.`);
         }
@@ -3019,7 +3077,7 @@ window.ERPBilling = (function () {
         const registryDoc = await transaction.get(registryRef);
         if (registryDoc.exists) throw new Error(`El NCF ${freshNcf} ya fue utilizado.`);
 
-        const completesCredit = type === 'credit_note' && credited + amount >= Number(original.total || 0) - 0.01;
+        const completesCredit = type === 'credit_note' && credited + amount >= Number(original.total || 0) + debited - 0.01;
         const shouldRestock = requestedRestock && completesCredit && !original.creditRestockedAt;
         const restockDocuments = [];
         if (shouldRestock) {
@@ -3343,7 +3401,7 @@ window.ERPBilling = (function () {
     setText('view-summary-discount', formatMoney(discountAmount));
     setText('view-summary-itbis', formatMoney(inv.itbis));
     setText('view-summary-total', formatMoney(inv.total));
-    setText('view-summary-paid', formatMoney(inv.paidAmount));
+    setText('view-summary-paid', formatMoney(Math.max(0, Number(inv.paidAmount || 0) - Number(inv.refundedAmount || 0))));
     setText('view-summary-balance', formatMoney(balance));
 
     // Populate payment terms and notes
@@ -3436,10 +3494,15 @@ window.ERPBilling = (function () {
   }
 
   async function registerPayment(e) {
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
+    return runExclusive('payment', e, () => registerPaymentTask(e));
+  }
+
+  async function registerPaymentTask(e) {
     e.preventDefault();
 
     const invoiceId = getVal('form-payment-invoice-id');
-    const amount = Number(getVal('form-payment-amount'));
+    const amount = BillingCore.roundMoney(Number(getVal('form-payment-amount')));
     const method = getVal('form-payment-method');
     const notes = sanitizeErpInput(getVal('form-payment-notes'), 500);
 
@@ -3477,18 +3540,22 @@ window.ERPBilling = (function () {
         if (inv.docType !== 'invoice' || inv.status === 'cancelled') {
           throw new Error('Este documento no admite cobros.');
         }
-        const total = Number(inv.total || 0);
+        // El balance considera notas de crédito/débito y devoluciones.
+        const netTotal = invoiceNetTotal(inv);
         const previousPaid = Number(inv.paidAmount || 0);
-        const balance = BillingCore.roundMoney(total - previousPaid);
-        if (amount > balance + 0.01) {
+        const refunded = Number(inv.refundedAmount || 0);
+        const balance = Math.max(0, BillingCore.roundMoney(netTotal - (previousPaid - refunded)));
+        if (balance <= 0) throw new Error('La factura no tiene balance pendiente.');
+        if (amount > balance + 0.005) {
           throw new Error(`El monto excede el balance pendiente de ${formatMoney(balance)}.`);
         }
         const newPaidAmount = BillingCore.roundMoney(previousPaid + amount);
+        const nextStatus = BillingCore.paymentStatus(netTotal, newPaidAmount - refunded) === 'paid' ? 'paid' : 'partial';
 
         transaction.set(paymentRef, paymentData);
         transaction.update(invRef, {
           paidAmount: newPaidAmount,
-          status: BillingCore.paymentStatus(total, newPaidAmount),
+          status: nextStatus,
           lastPaymentId: paymentRef.id,
           updatedBy: currentUser.uid,
           updatedAt: firebase.firestore.FieldValue.serverTimestamp()
@@ -3595,7 +3662,7 @@ window.ERPBilling = (function () {
     // RNC badge
     const badge = document.getElementById('profile-client-rnc-badge');
     if (badge) {
-      badge.textContent = client.rnc ? (client.rnc.length === 9 ? 'RNC Jurídico' : 'Cédula Física') : 'Sin Registro';
+      badge.textContent = client.rnc ? (String(client.rnc).replace(/\D/g, '').length === 9 ? 'RNC Jurídico' : 'Cédula Física') : 'Sin Registro';
     }
 
     // Avatar
@@ -4157,14 +4224,21 @@ window.ERPBilling = (function () {
             if (searchInput) searchInput.value = savedName;
             if (idInput) idInput.value = compositeId;
             if (priceInput) priceInput.value = Number(savedProd.price).toFixed(2);
+            const costInput = tr.querySelector('.row-cost');
+            if (costInput && savedProd.cost != null) costInput.value = String(savedProd.cost);
             if (taxSelect) {
-              taxSelect.value = (savedProd.tax !== undefined) ? savedProd.tax.toString() : (settings ? settings.defaultTax.toString() : '18');
+              // .row-tax guarda el MONTO del ITBIS; el porcentaje va en data-percent.
+              const rate = Number(savedProd.tax);
+              taxSelect.dataset.percent = String(Number.isFinite(rate) ? rate : (settings ? Number(settings.defaultTax) : 18));
+              taxSelect.dataset.override = 'false';
             }
           }
-          
+
           switchPanel('invoices');
           switchSubTab('invoices', 'form');
-          calculateInvoiceFormTotals();
+          const priceEl = tr.querySelector('.row-price');
+          if (priceEl) handleRowPriceQtyChange(priceEl);
+          else calculateInvoiceFormTotals();
           return;
         }
       }
@@ -4378,22 +4452,41 @@ window.ERPBilling = (function () {
 
     try {
       const db = getDB();
-      const batch = db.batch();
-      batch.set(db.collection(collectionSettings).doc('general'), {
-        ...updated,
-        rncApiKey: firebase.firestore.FieldValue.delete()
-      }, { merge: true });
-      if (rncApiKey) {
-        batch.set(db.collection(collectionSecrets).doc('general'), { rncApiKey: rncApiKey }, { merge: true });
+      const settingsRef = db.collection(collectionSettings).doc('general');
+      let raisedSequences = [];
+      // Los contadores (NCF y numeración interna) nunca retroceden: si otra
+      // pestaña o equipo emitió documentos mientras se editaba la
+      // configuración, se conserva el valor más alto guardado.
+      await db.runTransaction(async transaction => {
+        const freshDoc = await transaction.get(settingsRef);
+        const fresh = freshDoc.exists ? freshDoc.data() : {};
+        const finalValues = { ...updated };
+        raisedSequences = [];
+        sequenceFields.forEach(field => {
+          const stored = Number(fresh[field]);
+          if (Number.isInteger(stored) && stored > finalValues[field]) {
+            finalValues[field] = stored;
+            raisedSequences.push(field);
+          }
+        });
+        transaction.set(settingsRef, {
+          ...finalValues,
+          rncApiKey: firebase.firestore.FieldValue.delete()
+        }, { merge: true });
+        if (rncApiKey) {
+          transaction.set(db.collection(collectionSecrets).doc('general'), { rncApiKey: rncApiKey }, { merge: true });
+        }
+      });
+      if (raisedSequences.length) {
+        showToast('Algunas secuencias ya habían avanzado por documentos emitidos y se conservaron los valores actuales.', 'warning');
       }
-      await batch.commit();
       
       // Reload settings in cache
       await loadSettings();
       if (isPanitas) renderActiveTables();
       showToast('Configuración guardada correctamente.', 'success');
       
-      initDashboard();
+      initDashboard({ keepPanel: true });
     } catch (err) {
       console.error(err);
       showToast('No se pudo guardar la configuración.', 'danger');
@@ -4762,18 +4855,25 @@ window.ERPBilling = (function () {
     updatePosTotals();
   }
 
+  // Totales del carrito POS con el mismo cálculo (redondeo por línea en
+  // centavos) que se usa al guardar la venta, para que pantalla, cobro y
+  // factura coincidan exactamente.
+  function posCartTotals() {
+    const items = (Array.isArray(posCart) ? posCart : []).map(item => ({
+      price: Number(item.price) || 0,
+      qty: Number(item.qty) || 0,
+      discount: 0,
+      taxMode: 'rate',
+      taxRate: Number(item.tax) || 0
+    }));
+    return BillingCore.calculateInvoiceTotals(items, 0);
+  }
+
   function updatePosTotals() {
-    let subtotal = 0;
-    let itbis = 0;
-
-    posCart.forEach(item => {
-      const itemSub = item.price * item.qty;
-      const taxRate = item.tax || 0;
-      subtotal += itemSub;
-      itbis += itemSub * (taxRate / 100);
-    });
-
-    const grandTotal = subtotal + itbis;
+    const totals = posCartTotals();
+    const subtotal = totals.subtotal;
+    const itbis = totals.itbis;
+    const grandTotal = totals.total;
 
     setText('pos-total-subtotal', formatMoney(subtotal));
     setText('pos-total-itbis', formatMoney(itbis));
@@ -5405,8 +5505,9 @@ window.ERPBilling = (function () {
 
     // Retrieve active client details from profile view
     const clientName = getText('profile-client-name');
-    const balanceText = getText('profile-stats-balance');
-    const balanceVal = Number(balanceText.replace(/[^0-9.]/g, '')) || 0;
+    const balanceVal = BillingCore.roundMoney(invoices
+      .filter(inv => inv.clientId === currentProfileClientId && inv.docType === 'invoice' && inv.status !== 'cancelled')
+      .reduce((sum, inv) => sum + invoiceBalance(inv), 0));
 
     // Prefill form
     const currentClientId = currentProfileClientId;
@@ -5428,10 +5529,15 @@ window.ERPBilling = (function () {
   }
 
   async function submitGeneralAbono(e) {
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
+    return runExclusive('general-abono', e, () => submitGeneralAbonoTask(e));
+  }
+
+  async function submitGeneralAbonoTask(e) {
     e.preventDefault();
 
     const clientId = getVal('form-abono-client-id');
-    const amountVal = Number(getVal('form-abono-amount')) || 0;
+    const amountVal = BillingCore.roundMoney(Number(getVal('form-abono-amount')) || 0);
     const method = getVal('form-abono-method');
     const notes = sanitizeErpInput(getVal('form-abono-notes'), 500);
 
@@ -5453,9 +5559,7 @@ window.ERPBilling = (function () {
       let clientInvoices = [];
       snap.forEach(doc => {
         const data = doc.data();
-        const total = Number(data.total) || 0;
-        const paid = Number(data.paidAmount) || 0;
-        const pending = total - paid;
+        const pending = invoiceBalance(data);
         if (data.docType === 'invoice' && data.status !== 'cancelled' && pending > 0) {
           clientInvoices.push({ id: doc.id, pending: pending, ...data });
         }
@@ -5475,7 +5579,7 @@ window.ERPBilling = (function () {
       }
 
       const totalDebt = BillingCore.roundMoney(clientInvoices.reduce((sum, invoice) => sum + invoice.pending, 0));
-      if (amountVal > totalDebt + 0.01) {
+      if (amountVal > totalDebt + 0.005) {
         showToast(`El abono excede la deuda pendiente de ${formatMoney(totalDebt)}.`, 'danger');
         return;
       }
@@ -5502,14 +5606,14 @@ window.ERPBilling = (function () {
           const snapshot = await transaction.get(invoiceRef);
           if (!snapshot.exists) continue;
           const data = snapshot.data();
-          const pending = BillingCore.roundMoney(Number(data.total || 0) - Number(data.paidAmount || 0));
+          const pending = invoiceBalance(data);
           if (data.docType === 'invoice' && data.status !== 'cancelled' && pending > 0) {
             freshInvoices.push({ id: snapshot.id, ref: invoiceRef, pending, ...data });
           }
         }
 
         const freshDebt = BillingCore.roundMoney(freshInvoices.reduce((sum, invoice) => sum + invoice.pending, 0));
-        if (amountVal > freshDebt + 0.01) {
+        if (amountVal > freshDebt + 0.005) {
           throw new Error(`El abono excede la deuda pendiente actual de ${formatMoney(freshDebt)}.`);
         }
 
@@ -5521,7 +5625,7 @@ window.ERPBilling = (function () {
           const paymentRef = db.collection(collectionPayments).doc();
           transaction.update(invoice.ref, {
             paidAmount: newPaidAmount,
-            status: BillingCore.paymentStatus(invoice.total, newPaidAmount),
+            status: BillingCore.paymentStatus(invoiceNetTotal(invoice), newPaidAmount - Number(invoice.refundedAmount || 0)) === 'paid' ? 'paid' : 'partial',
             lastPaymentId: paymentRef.id,
             updatedBy: currentUser.uid,
             updatedAt: firebase.firestore.FieldValue.serverTimestamp()
@@ -5537,6 +5641,9 @@ window.ERPBilling = (function () {
             timestamp: firebase.firestore.FieldValue.serverTimestamp()
           });
           remainingAbono = BillingCore.roundMoney(remainingAbono - paymentAmount);
+        }
+        if (remainingAbono > 0.009) {
+          throw new Error('El abono no pudo asignarse completo a las facturas pendientes. Actualiza e intenta de nuevo.');
         }
 
         if (sessionRef) {
@@ -5564,7 +5671,7 @@ window.ERPBilling = (function () {
       await viewClientProfile(clientId);
     } catch (err) {
       console.error('Error submitting general abono:', err);
-      showToast('Error al registrar el abono del cliente.', 'danger');
+      showToast('Error al registrar el abono del cliente: ' + (err && err.message ? err.message : 'intenta de nuevo.'), 'danger');
     }
   }
 
@@ -5755,11 +5862,16 @@ window.ERPBilling = (function () {
   }
 
   async function openCashSession(e) {
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
+    return runExclusive('cash-open', e, () => openCashSessionTask(e));
+  }
+
+  async function openCashSessionTask(e) {
     if (e) e.preventDefault();
     if (!currentUser) return;
 
     const amountInput = document.getElementById('form-cash-open-amount');
-    const initialCash = Number(amountInput ? amountInput.value : 0);
+    const initialCash = BillingCore.roundMoney(Number(amountInput ? amountInput.value : 0));
     if (!Number.isFinite(initialCash) || initialCash < 0) {
       showToast('El fondo inicial debe ser un monto válido mayor o igual a cero.', 'danger');
       return;
@@ -5804,9 +5916,9 @@ window.ERPBilling = (function () {
   function calculateCashDifference() {
     if (!activeCashSession) return;
     const realInput = document.getElementById('form-cash-close-real');
-    const realVal = Number(realInput ? realInput.value : 0);
-    const expected = activeCashSession.initialCash + (activeCashSession.salesCash || 0);
-    const diff = realVal - expected;
+    const realVal = BillingCore.roundMoney(Number(realInput ? realInput.value : 0));
+    const expected = BillingCore.roundMoney(Number(activeCashSession.initialCash || 0) + Number(activeCashSession.salesCash || 0));
+    const diff = BillingCore.roundMoney(realVal - expected);
 
     if (!Number.isFinite(realVal) || realVal < 0) {
       showToast('El efectivo contado debe ser un monto válido mayor o igual a cero.', 'danger');
@@ -5827,6 +5939,11 @@ window.ERPBilling = (function () {
   }
 
   async function closeCashSession(e) {
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
+    return runExclusive('cash-close', e, () => closeCashSessionTask(e));
+  }
+
+  async function closeCashSessionTask(e) {
     if (e) e.preventDefault();
     if (!activeCashSession) return;
 
@@ -5840,17 +5957,26 @@ window.ERPBilling = (function () {
       return;
     }
 
-    const expected = activeCashSession.initialCash + (activeCashSession.salesCash || 0);
-    const diff = realVal - expected;
-
     try {
-      await getDB().collection(collectionCashSessions).doc(activeCashSession.id).update({
-        closedAt: firebase.firestore.FieldValue.serverTimestamp(),
-        realCash: realVal,
-        difference: diff,
-        notes: notes,
-        status: 'closed',
-        closedBy: currentUser.uid
+      const db = getDB();
+      const sessionRef = db.collection(collectionCashSessions).doc(activeCashSession.id);
+      // Se leen los totales más recientes dentro de la transacción para que el
+      // arqueo incluya ventas registradas desde otras pestañas o equipos.
+      await db.runTransaction(async transaction => {
+        const freshDoc = await transaction.get(sessionRef);
+        if (!freshDoc.exists) throw new Error('La sesión de caja ya no existe.');
+        const fresh = freshDoc.data();
+        if (fresh.status !== 'open') throw new Error('Esta sesión de caja ya fue cerrada.');
+        const expected = BillingCore.roundMoney(Number(fresh.initialCash || 0) + Number(fresh.salesCash || 0));
+        const roundedReal = BillingCore.roundMoney(realVal);
+        transaction.update(sessionRef, {
+          closedAt: firebase.firestore.FieldValue.serverTimestamp(),
+          realCash: roundedReal,
+          difference: BillingCore.roundMoney(roundedReal - expected),
+          notes: notes,
+          status: 'closed',
+          closedBy: currentUser.uid
+        });
       });
 
       activeCashSession = null;
@@ -5911,7 +6037,7 @@ window.ERPBilling = (function () {
       return;
     }
 
-    let csv = 'No. Factura,Tipo,NCF,Cliente,RNC/Cédula,Fecha Emisión,Subtotal,ITBIS,Total,Pagado,Estado\n';
+    let csv = 'No. Factura,Tipo,NCF,Cliente,RNC/Cédula,Fecha Emisión,Subtotal,ITBIS,Total,Total Neto (con notas),Pagado,Balance,Estado\n';
     invoices.forEach(inv => {
       csv += [
         BillingCore.csvCell(inv.invoiceNumber),
@@ -5923,7 +6049,9 @@ window.ERPBilling = (function () {
         Number(inv.subtotal || 0).toFixed(2),
         Number(inv.itbis || 0).toFixed(2),
         Number(inv.total || 0).toFixed(2),
-        Number(inv.paidAmount || 0).toFixed(2),
+        Number(isFiscalAdjustment(inv) ? inv.total || 0 : invoiceNetTotal(inv)).toFixed(2),
+        Math.max(0, Number(inv.paidAmount || 0) - Number(inv.refundedAmount || 0)).toFixed(2),
+        invoiceBalance(inv).toFixed(2),
         BillingCore.csvCell(inv.status)
       ].join(',') + '\n';
     });
@@ -5932,7 +6060,32 @@ window.ERPBilling = (function () {
     downloadCSV(`Facturas_${companyName}_${BillingCore.toLocalDateInput()}.csv`, csv);
   }
 
-  function exportDGII607ToCSV() {
+  // Los reportes fiscales consultan Firestore por período completo; la caché
+  // en memoria solo tiene los documentos más recientes (500) y omitiría datos.
+  function mergeById(primary, secondary) {
+    const byId = new Map();
+    [...(secondary || []), ...(primary || [])].forEach(item => { if (item && item.id) byId.set(item.id, item); });
+    return Array.from(byId.values());
+  }
+
+  async function fetchPeriodInvoices(period, field = 'date') {
+    const snapshot = await getDB().collection(collectionInvoices)
+      .where(field, '>=', `${period}-01`)
+      .where(field, '<=', `${period}-31`)
+      .get();
+    return snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+  }
+
+  async function fetchPaymentsForInvoices(invoiceIds) {
+    const ids = Array.from(new Set(invoiceIds.filter(Boolean)));
+    const chunks = [];
+    for (let index = 0; index < ids.length; index += 30) chunks.push(ids.slice(index, index + 30));
+    const snapshots = await Promise.all(chunks.map(chunk =>
+      getDB().collection(collectionPayments).where('invoiceId', 'in', chunk).get()));
+    return snapshots.flatMap(snapshot => snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })));
+  }
+
+  async function exportDGII607ToCSV() {
     let period;
     try {
       period = selectedFiscalPeriod();
@@ -5940,7 +6093,19 @@ window.ERPBilling = (function () {
       showToast(error.message, 'danger');
       return;
     }
-    const eligibleInvoices = invoices.filter(invoice =>
+    let periodInvoices;
+    let periodPayments;
+    try {
+      periodInvoices = mergeById(await fetchPeriodInvoices(period), invoices);
+      periodPayments = mergeById(await fetchPaymentsForInvoices(
+        periodInvoices.filter(invoice => BillingCore.recordBelongsToPeriod(invoice, period)).map(invoice => invoice.id)
+      ), payments);
+    } catch (error) {
+      console.error('No se pudo consultar el período fiscal completo', error);
+      showToast('No se pudo consultar el período completo en la base de datos. Intenta de nuevo.', 'danger');
+      return;
+    }
+    const eligibleInvoices = periodInvoices.filter(invoice =>
       ['invoice', 'credit_note', 'debit_note'].includes(invoice.docType) &&
       BillingCore.recordBelongsToPeriod(invoice, period)
     );
@@ -5960,7 +6125,7 @@ window.ERPBilling = (function () {
       return;
     }
     const records = detailInvoices.map(invoice => {
-      const record = BillingCore.build607Record(invoice, payments);
+      const record = BillingCore.build607Record(invoice, periodPayments);
       return record.map((value, index) => dgiiTextValue(value, index >= 7)).join('|');
     });
     const header = ['607', companyRnc, period.replace('-', ''), records.length].join('|');
@@ -5978,7 +6143,7 @@ window.ERPBilling = (function () {
     showToast(`607 de ${period} generado con ${records.length} registro(s). Prevalídalo antes de remitir.${summary}${electronicNote}`, consumerInvoices.length || electronic ? 'warning' : 'success');
   }
 
-  function exportDGII608() {
+  async function exportDGII608() {
     let period;
     try {
       period = selectedFiscalPeriod();
@@ -5991,7 +6156,19 @@ window.ERPBilling = (function () {
       showToast('Configura un RNC empresarial válido antes de generar reportes DGII.', 'danger');
       return;
     }
-    const records = invoices
+    let periodInvoices;
+    try {
+      const [byCancellation, byIssue] = await Promise.all([
+        fetchPeriodInvoices(period, 'cancellationDate'),
+        fetchPeriodInvoices(period, 'date')
+      ]);
+      periodInvoices = mergeById([...byCancellation, ...byIssue], invoices);
+    } catch (error) {
+      console.error('No se pudo consultar el período fiscal completo', error);
+      showToast('No se pudo consultar el período completo en la base de datos. Intenta de nuevo.', 'danger');
+      return;
+    }
+    const records = periodInvoices
       .filter(invoice => invoice.status === 'cancelled' &&
         String(invoice.cancellationDate || invoice.date || '').slice(0, 7) === period)
       .map(BillingCore.build608Record)
@@ -6058,15 +6235,7 @@ window.ERPBilling = (function () {
       return;
     }
 
-    let subtotal = 0;
-    let itbis = 0;
-    posCart.forEach(item => {
-      const itemSub = item.price * item.qty;
-      const taxRate = item.tax || 0;
-      subtotal += itemSub;
-      itbis += itemSub * (taxRate / 100);
-    });
-    const total = subtotal + itbis;
+    const total = posCartTotals().total;
 
     if (method === 'cash') {
       setText('pos-cash-total-to-pay', formatMoney(total));
@@ -6116,10 +6285,9 @@ window.ERPBilling = (function () {
   }
 
   function calculatePosCashChange() {
-    const totalText = getText('pos-cash-total-to-pay');
-    const totalNum = Number(totalText.replace(/[^0-9.]/g, '')) || 0;
-    const received = Number(getVal('pos-cash-amount-received')) || 0;
-    const change = Math.max(0, received - totalNum);
+    const totalNum = posCartTotals().total;
+    const received = BillingCore.roundMoney(Number(getVal('pos-cash-amount-received')) || 0);
+    const change = Math.max(0, BillingCore.roundMoney(received - totalNum));
     
     setText('pos-cash-change-due', formatMoney(change));
 
@@ -6138,9 +6306,8 @@ window.ERPBilling = (function () {
   async function confirmPosCashPayment(e) {
     if (e) e.preventDefault();
     
-    const totalText = getText('pos-cash-total-to-pay');
-    const totalNum = Number(totalText.replace(/[^0-9.]/g, '')) || 0;
-    const received = Number(getVal('pos-cash-amount-received')) || 0;
+    const totalNum = posCartTotals().total;
+    const received = BillingCore.roundMoney(Number(getVal('pos-cash-amount-received')) || 0);
     
     if (received < totalNum) {
       showToast('Efectivo recibido es insuficiente.', 'danger');
@@ -6868,11 +7035,12 @@ window.ERPBilling = (function () {
       showToast('Este documento está bloqueado por aceptación o conversión. Puedes duplicarlo para continuar.', 'warning');
       return;
     }
-    if (inv.docType === 'invoice' && (inv.ncf || Number(inv.paidAmount || 0) > 0)) {
-      showToast('Una factura fiscal o con cobros no puede editarse.', 'danger');
+    if (inv.docType === 'invoice' && (inv.ncf || inv.inventoryPostedAt || Number(inv.paidAmount || 0) > 0)) {
+      showToast('Una factura fiscal, contabilizada en inventario o con cobros no puede editarse.', 'danger');
       return;
     }
 
+    conversionSourceId = null;
     editingInvoiceId = id;
     editingInvoiceNumber = inv.invoiceNumber || inv.number || id;
 
@@ -6955,8 +7123,21 @@ window.ERPBilling = (function () {
     }
   }
 
+  // Copia un documento sin su identidad (id, número, NCF, cobros ni estado
+  // comercial) para que al guardarlo se cree un documento nuevo y nunca se
+  // sobrescriba el original.
+  function cloneAsNewDocument(source) {
+    const copy = { ...(source || {}) };
+    ['id', 'invoiceNumber', 'number', 'ncf', 'status', 'workflowStatus', 'convertedTo',
+      'sourceDocumentId', 'paidAmount', 'creditedAmount', 'debitedAmount', 'refundedAmount',
+      'inventoryEffects', 'inventoryPostedAt', 'version'].forEach(key => { delete copy[key]; });
+    if (!['invoice', 'quote', 'proforma'].includes(copy.docType)) copy.docType = 'quote';
+    if (copy.docType !== 'invoice') copy.ncfType = 'none';
+    return copy;
+  }
+
   function populateInvoiceForm(source, options = {}) {
-    const documentData = source || {};
+    const documentData = options.asNew ? cloneAsNewDocument(source) : (source || {});
     clearInvoiceForm();
     switchPanel('invoices');
     switchSubTab('invoices', 'form');
@@ -7054,6 +7235,7 @@ window.ERPBilling = (function () {
       return;
     }
     populateInvoiceForm(source, {
+      asNew: true,
       refreshDates: true,
       title: `Duplicado de ${source.invoiceNumber || 'documento'}`
     });
@@ -7090,7 +7272,11 @@ window.ERPBilling = (function () {
 
     switchPanel('invoices');
     switchSubTab('invoices', 'form');
+    // Limpia cualquier edición previa para que la conversión cree una factura nueva.
+    clearInvoiceForm();
     conversionSourceId = id;
+    const convertSubmitBtn = document.querySelector('#invoice-editor-form button[type="submit"]');
+    if (convertSubmitBtn) convertSubmitBtn.textContent = 'Guardar Factura';
     const isProforma = inv.docType === 'proforma';
     setText('invoice-form-title', isProforma ? 'Convertir Proforma a Factura' : 'Convertir Cotización a Factura');
     
@@ -7140,7 +7326,8 @@ window.ERPBilling = (function () {
         tax: item.tax,
         taxMode: item.taxMode,
         taxRate: item.taxRate,
-        discount: item.discount
+        discount: item.discount,
+        unitCost: item.unitCost
       }, { skipRecalc: true });
     });
     if (!sourceItems.length) addInvoiceFormItemRow();
@@ -7192,7 +7379,10 @@ window.ERPBilling = (function () {
     const netAmount = Math.max(0, lineSubtotal - discountAmount);
 
     if (taxInput && taxInput.dataset.override !== 'true') {
-      const taxPercent = Number(taxInput.dataset.percent) || (settings ? Number(settings.defaultTax) : 18);
+      // Un 0% (producto exento) es válido: no debe caer al ITBIS por defecto.
+      const storedPercent = taxInput.dataset.percent;
+      const parsedPercent = storedPercent === undefined || storedPercent === '' ? NaN : Number(storedPercent);
+      const taxPercent = Number.isFinite(parsedPercent) ? parsedPercent : (settings ? Number(settings.defaultTax) : 18);
       taxInput.value = (netAmount * (taxPercent / 100)).toFixed(2);
     }
     calculateInvoiceFormTotals();
@@ -7302,6 +7492,7 @@ window.ERPBilling = (function () {
     
     // Invoices
     renderInvoicesTable: renderInvoicesTable,
+    applyInvoiceFilters: applyInvoiceFilters,
     loadMoreBillingHistory: loadMoreBillingHistory,
     openNewInvoiceForm: openNewInvoiceForm,
     clearInvoiceForm: clearInvoiceForm,

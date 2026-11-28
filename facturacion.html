@@ -324,15 +324,15 @@
       <div class="erp-filter-bar" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap:12px; padding:18px 24px; border-bottom:1.5px solid var(--border-color); background:var(--bg-light); border-radius:12px 12px 0 0;">
        <div class="form-group" style="margin:0;">
         <label style="font-size:0.75rem; font-weight:600; color:var(--text-muted); display:block; margin-bottom:4px;">Fecha Inicio</label>
-        <input type="date" id="filter-invoice-start-date" class="form-input" style="height:38px;" aria-label="Fecha inicial de filtro de facturas" data-erp-change="ERPBilling.renderInvoicesTable()" />
+        <input type="date" id="filter-invoice-start-date" class="form-input" style="height:38px;" aria-label="Fecha inicial de filtro de facturas" data-erp-change="ERPBilling.applyInvoiceFilters()" />
        </div>
        <div class="form-group" style="margin:0;">
         <label style="font-size:0.75rem; font-weight:600; color:var(--text-muted); display:block; margin-bottom:4px;">Fecha Fin</label>
-        <input type="date" id="filter-invoice-end-date" class="form-input" style="height:38px;" aria-label="Fecha final de filtro de facturas" data-erp-change="ERPBilling.renderInvoicesTable()" />
+        <input type="date" id="filter-invoice-end-date" class="form-input" style="height:38px;" aria-label="Fecha final de filtro de facturas" data-erp-change="ERPBilling.applyInvoiceFilters()" />
        </div>
        <div class="form-group" style="margin:0;">
         <label style="font-size:0.75rem; font-weight:600; color:var(--text-muted); display:block; margin-bottom:4px;">Estado</label>
-        <select id="invoice-status-filter" class="form-input" style="height:38px; appearance:none;" data-erp-change="ERPBilling.renderInvoicesTable()">
+        <select id="invoice-status-filter" class="form-input" style="height:38px; appearance:none;" data-erp-change="ERPBilling.applyInvoiceFilters()">
          <option value="all">Todos los estados</option>
          <option value="pending">Pendientes</option>
          <option value="overdue">Vencidas</option>
@@ -346,7 +346,7 @@
        </div>
        <div class="form-group" style="margin:0;">
         <label style="font-size:0.75rem; font-weight:600; color:var(--text-muted); display:block; margin-bottom:4px;">Comprobante Fiscal</label>
-        <select id="invoice-ncf-filter" class="form-input" style="height:38px; appearance:none;" data-erp-change="ERPBilling.renderInvoicesTable()">
+        <select id="invoice-ncf-filter" class="form-input" style="height:38px; appearance:none;" data-erp-change="ERPBilling.applyInvoiceFilters()">
          <option value="all">Todos los tipos</option>
          <option value="none">Sin Comprobante</option>
          <option value="B01">Crédito Fiscal (B01)</option>
@@ -358,7 +358,7 @@
        </div>
         <div class="form-group" style="margin:0;">
          <label style="font-size:0.75rem; font-weight:600; color:var(--text-muted); display:block; margin-bottom:4px;">Ordenar por</label>
-         <select id="invoice-sort-order" class="form-input" style="height:38px; appearance:none;" data-erp-change="ERPBilling.renderInvoicesTable()">
+         <select id="invoice-sort-order" class="form-input" style="height:38px; appearance:none;" data-erp-change="ERPBilling.applyInvoiceFilters()">
           <option value="updated-desc" selected>Última modificación (Recientes primero)</option>
           <option value="date-desc">Fecha de emisión (Descendente)</option>
           <option value="date-asc">Fecha de emisión (Ascendente)</option>
@@ -369,7 +369,7 @@
        <div class="form-group" style="margin:0; display:flex; align-items:flex-end;">
         <div class="admin-search" style="margin:0; width:100%; height:38px;">
          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="left:12px;"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-         <input type="text" id="invoice-search" placeholder="Buscar cliente, RNC, No..." aria-label="Buscar cliente, RNC o número de factura" data-erp-input="ERPBilling.renderInvoicesTable()" maxlength="100" style="padding-left:36px; height:100%; width:100%;" />
+         <input type="text" id="invoice-search" placeholder="Buscar cliente, RNC, No..." aria-label="Buscar cliente, RNC o número de factura" data-erp-input="ERPBilling.applyInvoiceFilters('debounce')" maxlength="100" style="padding-left:36px; height:100%; width:100%;" />
         </div>
        </div>
       </div>
@@ -833,6 +833,14 @@
        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect width="12" height="8" x="6" y="14"/></svg>
        Imprimir / PDF
       </button>
+     </div>
+    </div>
+
+    <div id="view-commercial-response" class="billing-draft-banner" hidden>
+     <div><strong id="view-commercial-response-title"></strong><small id="view-commercial-response-detail"></small></div>
+     <div class="billing-draft-actions">
+      <button type="button" class="admin-btn admin-btn-secondary" id="view-commercial-share-button">Compartir</button>
+      <button type="button" class="admin-btn admin-btn-ghost" id="view-commercial-history-button">Ver historial</button>
      </div>
     </div>
 
@@ -1335,13 +1343,6 @@
       <button type="button" class="admin-btn admin-btn-primary" data-erp-click="ERPBillingWorkflows.load()"><i data-lucide="refresh-cw"></i>Actualizar</button>
      </div>
     </div>
-    <div id="view-commercial-response" class="billing-draft-banner" hidden>
-     <div><strong id="view-commercial-response-title"></strong><small id="view-commercial-response-detail"></small></div>
-     <div class="billing-draft-actions">
-      <button type="button" class="admin-btn admin-btn-secondary" id="view-commercial-share-button">Compartir</button>
-      <button type="button" class="admin-btn admin-btn-ghost" id="view-commercial-history-button">Ver historial</button>
-     </div>
-    </div>
 
     <div class="admin-stats commercial-kpis" id="commercial-kpi-stats">
      <div class="admin-stat-card"><div class="admin-stat-label">Conversión de cotizaciones</div><div class="admin-stat-value" id="commercial-kpi-conversion">—</div></div>
@@ -1405,7 +1406,7 @@
       <input type="text" id="erp-purchase-hp-check" name="_hp_security_check" maxlength="50" tabindex="-1" autocomplete="off" />
      </div>
        <div class="form-grid-3">
-        <div class="form-group"><label for="purchase-supplier-rnc">RNC/Cédula *</label><input class="form-input" id="purchase-supplier-rnc" required maxlength="11" inputmode="numeric" autocomplete="off" spellcheck="false" /></div>
+        <div class="form-group"><label for="purchase-supplier-rnc">RNC/Cédula *</label><input class="form-input" id="purchase-supplier-rnc" required maxlength="15" inputmode="numeric" autocomplete="off" spellcheck="false" /></div>
         <div class="form-group"><label for="purchase-supplier-name">Proveedor *</label><input class="form-input" id="purchase-supplier-name" required maxlength="150" /></div>
         <div class="form-group"><label for="purchase-ncf">NCF *</label><input class="form-input" id="purchase-ncf" required maxlength="19" placeholder="B01… / E31…" /></div>
         <div class="form-group"><label for="purchase-date">Fecha compra *</label><input type="date" class="form-input" id="purchase-date" required /></div>
