@@ -209,7 +209,7 @@
     var planId = userData.internetPlan || '100mb';
     var catalogPlan = window.FutunetInternetCatalog && window.FutunetInternetCatalog.findById(planId);
     var planInfo = catalogPlan
-      ? { name: catalogPlan.fullName + ' · Fibra simétrica', price: window.FutunetInternetCatalog.formatMoney(catalogPlan.price) }
+      ? { name: catalogPlan.fullName + ' · ' + window.FutunetInternetCatalog.speedSummary(catalogPlan), price: window.FutunetInternetCatalog.formatMoney(catalogPlan.price) }
       : { name: 'Plan Personalizado ' + planId, price: 'A cotizar' };
     
     setText('portal-plan-name', planInfo.name);
@@ -1315,7 +1315,7 @@
     ? window.FutunetInternetCatalog.activePlans().map(function (plan) {
         return { id: plan.id, speed: plan.speed, name: plan.name, desc: plan.description, price: plan.price };
       })
-    : [{ id: '100mb', speed: 100, name: 'Plan Oro', desc: 'Fibra óptica simétrica.', price: 1900 }];
+    : [{ id: '100mb', speed: 100, name: 'Plan Oro', desc: 'Fibra óptica FTTH.', price: 1800 }];
 
   var currentRecommendedPlan = plansList[0];
 

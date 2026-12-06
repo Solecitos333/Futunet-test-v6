@@ -684,6 +684,11 @@
       width: 8px; height: 8px; border-radius: 50%; background: #2ecc71;
       display: inline-block; box-shadow: 0 0 8px #2ecc71; animation: badgePulseAnim 2s infinite;
     }
+    /* Sectores en expansión (próximamente) */
+    .factibilidad-badge.is-soon { border-color: rgba(245, 158, 11, 0.55); }
+    .factibilidad-badge.is-soon .badge-pulse { background: #f59e0b; box-shadow: 0 0 8px #f59e0b; }
+    .coverage-city-item.is-soon { color: #64748b; }
+    .coverage-city-item.is-soon i { color: #f59e0b; }
     @keyframes badgePulseAnim {
       0% { transform: scale(0.9); opacity: 0.8; }
       50% { transform: scale(1.2); opacity: 1; box-shadow: 0 0 12px #2ecc71; }

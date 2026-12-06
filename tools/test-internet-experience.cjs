@@ -21,11 +21,14 @@ function loadCatalog() {
 test('el catálogo de Internet es único, consistente y conserva planes heredados', () => {
   const catalog = loadCatalog();
   const active = catalog.activePlans();
-  assert.equal(active.length, 7);
+  assert.equal(active.length, 9);
   assert.equal(new Set(active.map(plan => plan.id)).size, active.length);
   assert.ok(active.every(plan => plan.price > 0 && plan.speed > 0));
   assert.equal(catalog.findById('400mb').legacy, true);
-  assert.equal(catalog.findById('100mb').price, 1900);
+  assert.equal(catalog.findById('100mb').price, 1800);
+  assert.equal(catalog.findById('1000mb').price, 5000);
+  assert.equal(catalog.findById('500mb').upload, 250);
+  assert.equal(catalog.findById('emp-100mb').upload, 100);
 });
 
 test('la experiencia pública carga el diseño élite y sus rutas comerciales', () => {
@@ -69,7 +72,7 @@ test('el diseño responde con cuatro, dos y una columna sin carrusel obligatorio
 
 test('SEO comunica una oferta agregada sin precios de planes duplicados', () => {
   assert.match(html, /"@type": "AggregateOffer"/);
-  assert.match(html, /"offerCount": "7"/);
+  assert.match(html, /"offerCount": "9"/);
   assert.doesNotMatch(html, /Plan Diamante 200 Megas/);
   assert.match(html, /property="og:title"/);
 });

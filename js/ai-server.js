@@ -1019,12 +1019,20 @@
       var simulatedText = '';
       if (isFiber) {
         simulatedText = '¡Hola! Con gusto te oriento sobre los planes de Internet de Fibra Óptica FTTH de Futunet en Santiago:\n\n' +
-          '• **Plan Básico (20 Megas)**: RD$ 1,000 / mes — Navegación y tareas básicas.\n' +
-          '• **Plan Plata (50 Megas)**: RD$ 1,400 / mes — Streaming HD y hogares pequeños.\n' +
-          '• **Plan Oro (100 Megas)**: RD$ 1,900 / mes — Ideal para teletrabajo, clases y 4K.\n' +
-          '• **Plan Platino (200 Megas)**: RD$ 2,500 / mes — Velocidad simétrica y gaming de baja latencia.\n' +
-          '• **Plan Diamante (300 Megas)**: RD$ 3,200 / mes — Máxima potencia sin interrupciones.\n\n' +
-          '📍 **Cobertura activa**: Ensanche Dolores, Pueblo Nuevo, Cuesta Colorada y sectores de Santiago.\n' +
+          '🏠 **Residenciales** (bajada / subida):\n' +
+          '• **Plan Básico 10 Megas** (10/5 Mbps): RD$ 1,000 / mes\n' +
+          '• **Plan Bronce 20 Megas** (20/10 Mbps): RD$ 1,200 / mes\n' +
+          '• **Plan Plata 50 Megas** (50/25 Mbps): RD$ 1,500 / mes\n' +
+          '• **Plan Oro 100 Megas** (100/50 Mbps): RD$ 1,800 / mes\n' +
+          '• **Plan Diamante 500 Megas** (500/250 Mbps): RD$ 4,000 / mes\n' +
+          '🏢 **Empresariales** (simétricos):\n' +
+          '• **Plan Empresarial 100 Megas** (100/100 Mbps): RD$ 2,000 / mes\n' +
+          '• **Plan Empresarial 200 Megas** (200/200 Mbps): RD$ 2,500 / mes\n' +
+          '• **Plan Empresarial 300 Megas** (300/300 Mbps): RD$ 3,000 / mes\n' +
+          '• **Plan Empresarial 1 Giga** (1,000/1,000 Mbps): RD$ 5,000 / mes\n' +
+          '✅ Instalación gratis y sin contrato.\n\n' +
+          '📍 **Cobertura activa**: Ensanche Dolores, Pueblo Nuevo, Las Colinas y Tierra Alta (Santiago).\n' +
+          '🔜 **Próximamente**: Cuesta Colorada y Las Américas.\n' +
           '📲 Los clientes reciben acceso directo al WhatsApp oficial (829-741-1041) para contratar de inmediato.';
       } else {
         var products = (typeof window !== 'undefined' && Array.isArray(window.mockDatabase)) ? window.mockDatabase : [];

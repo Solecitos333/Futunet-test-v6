@@ -14,7 +14,7 @@
  <link rel="stylesheet" href="css/navbar.css?v=3.6" />
  <link rel="stylesheet" href="css/sections.css?v=3.5" />
  <link rel="stylesheet" href="css/catalog.css?v=20260705-release.1" />
- <link rel="stylesheet" href="css/portal-rapido.css?v=20260712" />
+ <link rel="stylesheet" href="css/portal-rapido.css?v=20261206" />
  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" integrity="sha384-iw3OoTErCYJJB9mCa8LNS2hbsQ7M3C0EpIsO/H5+EGAkPGc6rk+V8i04oW/K5xq0" crossorigin="anonymous" media="print" onload="this.media='all'" />
  <noscript><link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" integrity="sha384-iw3OoTErCYJJB9mCa8LNS2hbsQ7M3C0EpIsO/H5+EGAkPGc6rk+V8i04oW/K5xq0" crossorigin="anonymous" /></noscript>
  <link rel="icon" type="image/png" sizes="192x192" href="https://futunet.com.do/favicon.png" />
@@ -516,80 +516,106 @@
 
     <!-- Planes Pyme Simétricos -->
     <div class="home-plans-grid" id="panel-pyme" style="display: grid;">
-     <!-- Plan Platino 200M -->
+     <!-- Plan Empresarial 100 Megas -->
+     <div class="home-plan-card">
+      <div class="home-plan-header">
+       <div class="home-plan-header__icon"><i class="fas fa-network-wired"></i></div>
+       <h4 class="home-plan-header__title">100 Mbps</h4>
+       <span class="home-plan-header__sub">Fibra Óptica Simétrica</span>
+      </div>
+      <div class="home-plan-body">
+       <ul class="home-plan-features">
+        <li><i class="fas fa-check"></i>Fibra óptica FTTH simétrica</li>
+        <li><i class="fas fa-check"></i>100 Mbps de bajada / 100 Mbps de subida</li>
+        <li><i class="fas fa-check"></i>Ideal para POS y oficinas pequeñas</li>
+        <li><i class="fas fa-check"></i>Sin contrato · Soporte técnico local</li>
+       </ul>
+       <div class="home-plan-price-block">
+        <span class="home-plan-price-label">Renta mensual</span>
+        <strong class="home-plan-price-val">RD$ 2,000</strong>
+        <span class="home-plan-price-taxes">Impuestos incluidos</span>
+        <span class="home-plan-price-promo">Instalación gratis</span>
+       </div>
+       <button type="button" class="home-plan-btn" onclick="selectB2bPlan('Plan Empresarial 100 Megas', '100 Mbps Simétrico', 2000)">
+        Solicitar plan
+       </button>
+      </div>
+     </div>
+
+     <!-- Plan Empresarial 200 Megas -->
      <div class="home-plan-card">
       <div class="home-plan-header">
        <div class="home-plan-header__icon"><i class="fas fa-network-wired"></i></div>
        <h4 class="home-plan-header__title">200 Mbps</h4>
-       <span class="home-plan-header__sub">Fibra Simétrica Pyme</span>
+       <span class="home-plan-header__sub">Fibra Óptica Simétrica</span>
       </div>
       <div class="home-plan-body">
        <ul class="home-plan-features">
-        <li><i class="fas fa-check"></i>Fibra simétrica de alta velocidad (FTTH)</li>
-        <li><i class="fas fa-check"></i>200 Mbps de subida y 200 Mbps de bajada</li>
-        <li><i class="fas fa-check"></i>Ideal para 10-20 dispositivos</li>
-        <li><i class="fas fa-check"></i>Soporte técnico local prioritario</li>
+        <li><i class="fas fa-check"></i>Fibra óptica FTTH simétrica</li>
+        <li><i class="fas fa-check"></i>200 Mbps de bajada / 200 Mbps de subida</li>
+        <li><i class="fas fa-check"></i>Ideal para oficinas medianas</li>
+        <li><i class="fas fa-check"></i>Sin contrato · Soporte técnico local</li>
        </ul>
        <div class="home-plan-price-block">
         <span class="home-plan-price-label">Renta mensual</span>
-        <strong class="home-plan-price-val">RD$ 2,400</strong>
+        <strong class="home-plan-price-val">RD$ 2,500</strong>
         <span class="home-plan-price-taxes">Impuestos incluidos</span>
-        <span class="home-plan-price-promo">Oferta: Instalación Gratis</span>
+        <span class="home-plan-price-promo">Instalación gratis</span>
        </div>
-       <button type="button" class="home-plan-btn" onclick="selectB2bPlan('Plan Pyme Platino 200 Megas', '200 Mbps Simétrico', 2400)">
+       <button type="button" class="home-plan-btn" onclick="selectB2bPlan('Plan Empresarial 200 Megas', '200 Mbps Simétrico', 2500)">
         Solicitar plan
        </button>
       </div>
      </div>
 
-     <!-- Plan Ultra 300M (Popular) -->
+     <!-- Plan Empresarial 300 Megas -->
      <div class="home-plan-card popular">
-      <span class="home-plan-badge">Recomendado</span>
+      <span class="home-plan-badge">Más elegido</span>
       <div class="home-plan-header">
        <div class="home-plan-header__icon"><i class="fas fa-rocket"></i></div>
        <h4 class="home-plan-header__title">300 Mbps</h4>
-       <span class="home-plan-header__sub">Fibra Simétrica Pyme</span>
+       <span class="home-plan-header__sub">Fibra Óptica Simétrica</span>
       </div>
       <div class="home-plan-body">
        <ul class="home-plan-features">
-        <li><i class="fas fa-check"></i>Fibra simétrica de ultra velocidad</li>
-        <li><i class="fas fa-check"></i>300 Mbps de subida y 300 Mbps de bajada</li>
-        <li><i class="fas fa-check"></i>Router Mesh WiFi corporativo incluido</li>
-        <li><i class="fas fa-check"></i>Soporte prioritario y monitoreo</li>
+        <li><i class="fas fa-check"></i>Fibra óptica FTTH simétrica</li>
+        <li><i class="fas fa-check"></i>300 Mbps de bajada / 300 Mbps de subida</li>
+        <li><i class="fas fa-check"></i>Alta concurrencia</li>
+        <li><i class="fas fa-check"></i>Sin contrato · Soporte técnico local</li>
        </ul>
        <div class="home-plan-price-block">
         <span class="home-plan-price-label">Renta mensual</span>
-        <strong class="home-plan-price-val">RD$ 3,200</strong>
+        <strong class="home-plan-price-val">RD$ 3,000</strong>
         <span class="home-plan-price-taxes">Impuestos incluidos</span>
-        <span class="home-plan-price-promo">Prioridad de Red + Soporte VIP</span>
+        <span class="home-plan-price-promo">Instalación gratis</span>
        </div>
-       <button type="button" class="home-plan-btn" onclick="selectB2bPlan('Plan Pyme Ultra 300 Megas', '300 Mbps Simétrico', 3200)">
+       <button type="button" class="home-plan-btn" onclick="selectB2bPlan('Plan Empresarial 300 Megas', '300 Mbps Simétrico', 3000)">
         Solicitar plan
        </button>
       </div>
      </div>
 
-     <!-- Plan Élite 500M -->
+     <!-- Plan Empresarial 1 Giga -->
      <div class="home-plan-card">
       <div class="home-plan-header">
        <div class="home-plan-header__icon"><i class="fas fa-building"></i></div>
-       <h4 class="home-plan-header__title">500 Mbps</h4>
-       <span class="home-plan-header__sub">Fibra Simétrica Pyme</span>
+       <h4 class="home-plan-header__title">1,000 Mbps</h4>
+       <span class="home-plan-header__sub">Fibra Óptica Simétrica</span>
       </div>
       <div class="home-plan-body">
        <ul class="home-plan-features">
-        <li><i class="fas fa-check"></i>Máxima potencia simétrica disponible</li>
-        <li><i class="fas fa-check"></i>500 Mbps de subida y 500 Mbps de bajada</li>
-        <li><i class="fas fa-check"></i>IP Pública Fija incluida sin costo</li>
-        <li><i class="fas fa-check"></i>Soporte prioritario in-situ Santiago</li>
+        <li><i class="fas fa-check"></i>Fibra óptica FTTH simétrica</li>
+        <li><i class="fas fa-check"></i>1,000 Mbps de bajada / 1,000 Mbps de subida</li>
+        <li><i class="fas fa-check"></i>Máxima capacidad disponible</li>
+        <li><i class="fas fa-check"></i>Sin contrato · Soporte técnico local</li>
        </ul>
        <div class="home-plan-price-block">
         <span class="home-plan-price-label">Renta mensual</span>
-        <strong class="home-plan-price-val">RD$ 4,500</strong>
+        <strong class="home-plan-price-val">RD$ 5,000</strong>
         <span class="home-plan-price-taxes">Impuestos incluidos</span>
-        <span class="home-plan-price-promo">Garantía de disponibilidad VIP</span>
+        <span class="home-plan-price-promo">Instalación gratis</span>
        </div>
-       <button type="button" class="home-plan-btn" onclick="selectB2bPlan('Plan Pyme Élite 500 Megas', '500 Mbps Simétrico', 4500)">
+       <button type="button" class="home-plan-btn" onclick="selectB2bPlan('Plan Empresarial 1 Giga', '1,000 Mbps Simétrico', 5000)">
         Solicitar plan
        </button>
       </div>

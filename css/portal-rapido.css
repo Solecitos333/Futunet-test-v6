@@ -486,6 +486,27 @@
   }
 }
 
+/* Cuatro planes: una sola fila de cuatro columnas (evita una tarjeta huérfana). */
+@media (min-width: 1100px) {
+  .home-plans-grid:has(> .home-plan-card:nth-child(4):last-child) {
+    grid-template-columns: repeat(4, 1fr);
+    max-width: 1240px;
+  }
+}
+
+/* Cinco planes: centrar la segunda fila en lugar de dejarla alineada a la izquierda. */
+@media (min-width: 1024px) {
+  .home-plans-grid:has(> .home-plan-card:nth-child(5):last-child) {
+    grid-template-columns: repeat(6, 1fr);
+  }
+  .home-plans-grid:has(> .home-plan-card:nth-child(5):last-child) > .home-plan-card {
+    grid-column: span 2;
+  }
+  .home-plans-grid:has(> .home-plan-card:nth-child(5):last-child) > .home-plan-card:nth-child(4) {
+    grid-column: 2 / span 2;
+  }
+}
+
 /* Plan Card layout style */
 .home-plan-card {
   background: var(--bg-card);

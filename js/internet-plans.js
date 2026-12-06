@@ -5,59 +5,80 @@
 (function (root) {
   'use strict';
 
+  // Planes vigentes (volante de diciembre 2026). Hogar: subida = mitad de la
+  // bajada. Empresas: simétricos. Los heredados siguen para clientes existentes.
   var plans = [
     {
+      id: '10mb', name: 'Plan Básico', fullName: 'Plan Básico 10 Megas', audience: 'hogar',
+      type: 'fijo', speed: 10, upload: 5, price: 1000, icon: 'wifi', badge: 'Esencial',
+      description: 'Conexión estable para navegar, estudiar y usar redes sociales.',
+      features: ['10 Mbps de bajada / 5 Mbps de subida', 'Ideal para 1–2 personas', 'Soporte técnico local'],
+      promotion: 'Instalación gratis · Sin contrato', active: true
+    },
+    {
       id: '20mb', name: 'Plan Bronce', fullName: 'Plan Bronce 20 Megas', audience: 'hogar',
-      type: 'fijo', speed: 20, price: 1000, icon: 'wifi', badge: 'Esencial',
-      description: 'Conectividad estable para navegación, estudios y redes sociales.',
-      features: ['20 Mbps de subida y bajada', 'Ideal para 1–2 personas', 'Soporte técnico local'],
-      promotion: 'Instalación 50% de descuento', active: true
+      type: 'fijo', speed: 20, upload: 10, price: 1200, icon: 'wifi', badge: 'Económico',
+      description: 'Navegación, clases virtuales y videollamadas sin interrupciones.',
+      features: ['20 Mbps de bajada / 10 Mbps de subida', 'Ideal para 2–3 personas', 'Navegación sin límites'],
+      promotion: 'Instalación gratis · Sin contrato', active: true
     },
     {
       id: '50mb', name: 'Plan Plata', fullName: 'Plan Plata 50 Megas', audience: 'hogar',
-      type: 'fijo', speed: 50, price: 1500, icon: 'house-signal', badge: 'Versátil',
-      description: 'Teletrabajo, clases virtuales y streaming fluido para toda la familia.',
-      features: ['50 Mbps simétricos', 'Ideal para hasta 4 personas', 'Router WiFi doble banda'],
-      promotion: 'Instalación 50% de descuento', active: true
+      type: 'fijo', speed: 50, upload: 25, price: 1500, icon: 'house-signal', badge: 'Versátil',
+      description: 'Teletrabajo y streaming HD para toda la familia.',
+      features: ['50 Mbps de bajada / 25 Mbps de subida', 'Ideal para hasta 4 personas', 'Router WiFi incluido'],
+      promotion: 'Instalación gratis · Sin contrato', active: true
     },
     {
       id: '100mb', name: 'Plan Oro', fullName: 'Plan Oro 100 Megas', audience: 'hogar',
-      type: 'simetrico', speed: 100, price: 1900, icon: 'network-wired', badge: 'Recomendado',
+      type: 'simetrico', speed: 100, upload: 50, price: 1800, icon: 'network-wired', badge: 'Recomendado',
       description: 'El equilibrio ideal para hogares conectados, gaming y contenido 4K.',
-      features: ['100 Mbps simétricos', 'Streaming 4K y gaming', 'Router WiFi de alta potencia'],
-      promotion: 'Instalación incluida', recommended: true, active: true
+      features: ['100 Mbps de bajada / 50 Mbps de subida', 'Streaming 4K y gaming', 'Router WiFi de alta potencia'],
+      promotion: 'Instalación gratis · Sin contrato', recommended: true, active: true
+    },
+    {
+      id: '500mb', name: 'Plan Diamante', fullName: 'Plan Diamante 500 Megas', audience: 'hogar',
+      type: 'ultra', speed: 500, upload: 250, price: 4000, icon: 'rocket', badge: 'Máxima potencia',
+      description: 'Potencia para familias con muchas pantallas y conexiones simultáneas.',
+      features: ['500 Mbps de bajada / 250 Mbps de subida', 'Múltiples pantallas 4K', 'Teletrabajo avanzado'],
+      promotion: 'Instalación gratis · Sin contrato', active: true
+    },
+    {
+      id: 'emp-100mb', name: 'Plan Empresarial 100', fullName: 'Plan Empresarial 100 Megas', audience: 'empresas',
+      type: 'simetrico', speed: 100, upload: 100, price: 2000, icon: 'briefcase', badge: 'Negocios',
+      description: 'Fibra simétrica para pequeños negocios, puntos de venta y oficinas.',
+      features: ['100 Mbps simétricos', 'Ideal para POS y oficinas pequeñas', 'Soporte técnico local'],
+      promotion: 'Instalación gratis · Sin contrato', active: true
+    },
+    {
+      id: '200mb', name: 'Plan Empresarial 200', fullName: 'Plan Empresarial 200 Megas', audience: 'empresas',
+      type: 'ultra', speed: 200, upload: 200, price: 2500, icon: 'network-wired', badge: 'Pyme',
+      description: 'Conectividad simétrica para oficinas y operaciones en la nube.',
+      features: ['200 Mbps simétricos', 'Ideal para oficinas medianas', 'IP pública disponible'],
+      promotion: 'Instalación gratis · Sin contrato', active: true
+    },
+    {
+      id: '300mb', name: 'Plan Empresarial 300', fullName: 'Plan Empresarial 300 Megas', audience: 'empresas',
+      type: 'ultra', speed: 300, upload: 300, price: 3000, icon: 'gauge-high', badge: 'Más elegido',
+      description: 'Rendimiento para equipos grandes, nube y videoconferencias.',
+      features: ['300 Mbps simétricos', 'Alta concurrencia', 'WiFi de alta cobertura'],
+      promotion: 'Instalación gratis · Sin contrato', recommended: true, active: true
+    },
+    {
+      id: '1000mb', name: 'Plan Empresarial 1 Giga', fullName: 'Plan Empresarial 1 Giga', audience: 'empresas',
+      type: 'ultra', speed: 1000, upload: 1000, price: 5000, icon: 'building', badge: 'Internet dedicado',
+      description: 'Máxima capacidad simétrica para operaciones críticas.',
+      features: ['1,000 Mbps simétricos', 'Máxima capacidad disponible', 'Soporte empresarial prioritario'],
+      promotion: 'Instalación gratis · Sin contrato', active: true
     },
     {
       id: '150mb', name: 'Plan Titanio', fullName: 'Plan Titanio 150 Megas', audience: 'hogar',
-      type: 'simetrico', speed: 150, price: 2200, icon: 'rocket', badge: 'Potencia Pro',
-      description: 'Potencia adicional para familias activas y múltiples conexiones simultáneas.',
-      features: ['150 Mbps simétricos', 'Múltiples pantallas 4K', 'Teletrabajo avanzado'],
-      promotion: 'Instalación incluida', active: true
-    },
-    {
-      id: '200mb', name: 'Plan Platino', fullName: 'Plan Platino 200 Megas', audience: 'empresas',
-      type: 'ultra', speed: 200, price: 2400, icon: 'briefcase', badge: 'Negocios',
-      description: 'Fibra para oficinas, puntos de venta y operaciones conectadas.',
-      features: ['200 Mbps simétricos', 'Ideal para POS y oficinas', 'IP pública disponible'],
-      promotion: 'Instalación incluida', active: true
-    },
-    {
-      id: '300mb', name: 'Plan Ultra', fullName: 'Plan Ultra 300 Megas', audience: 'empresas',
-      type: 'ultra', speed: 300, price: 3200, icon: 'gauge-high', badge: 'Más elegido',
-      description: 'Rendimiento premium para equipos grandes, nube y videoconferencias.',
-      features: ['300 Mbps simétricos', 'Alta concurrencia', 'WiFi 6 de alta cobertura'],
-      promotion: 'Instalación incluida', recommended: true, active: true
-    },
-    {
-      id: '500mb', name: 'Plan Élite', fullName: 'Plan Élite 500 Megas', audience: 'empresas',
-      type: 'ultra', speed: 500, price: 4500, icon: 'building', badge: 'Máxima potencia',
-      description: 'Conectividad de alto desempeño para operaciones críticas y trabajo en la nube.',
-      features: ['500 Mbps simétricos', 'Máxima capacidad disponible', 'Soporte empresarial prioritario'],
-      promotion: 'Evaluación técnica incluida', active: true
+      type: 'simetrico', speed: 150, upload: 150, price: 2200, description: 'Plan heredado.',
+      features: ['150 Mbps simétricos'], active: false, legacy: true
     },
     {
       id: '400mb', name: 'Plan Pro', fullName: 'Plan Pro 400 Megas', audience: 'empresas',
-      type: 'ultra', speed: 400, price: 4100, description: 'Plan empresarial heredado.',
+      type: 'ultra', speed: 400, upload: 400, price: 4100, description: 'Plan heredado.',
       features: ['400 Mbps simétricos'], active: false, legacy: true
     }
   ];
@@ -83,6 +104,16 @@
       .replace(/'/g, '&#039;');
   }
 
+  function isSymmetric(plan) {
+    return !plan.upload || plan.upload === plan.speed;
+  }
+
+  function speedSummary(plan) {
+    return isSymmetric(plan)
+      ? 'Fibra óptica simétrica FTTH'
+      : 'Fibra óptica FTTH · ↓ ' + plan.speed + ' / ↑ ' + plan.upload + ' Mbps';
+  }
+
   function publicPlanCard(plan) {
     var features = plan.features.map(function (feature) {
       return '<li><i class="fas fa-check" aria-hidden="true"></i><span>' + escapeHtml(feature) + '</span></li>';
@@ -97,7 +128,7 @@
         '<div class="claro-card-header-icon"><i class="fas fa-' + escapeHtml(plan.icon) + '" aria-hidden="true"></i></div>' +
         '<div class="elite-plan-audience">' + (plan.audience === 'hogar' ? 'Internet Hogar' : 'Internet Empresas') + '</div>' +
         '<div class="claro-card-header-title">' + plan.speed + ' <small>Mbps</small></div>' +
-        '<div class="claro-card-header-sub">Fibra óptica simétrica FTTH</div>' +
+        '<div class="claro-card-header-sub">' + escapeHtml(speedSummary(plan)) + '</div>' +
       '</div>' +
       '<div class="claro-card-body">' +
         '<h3 class="elite-plan-name">' + escapeHtml(plan.name) + '</h3>' +
@@ -228,6 +259,8 @@
     activePlans: activePlans,
     findById: findById,
     formatMoney: money,
+    isSymmetric: isSymmetric,
+    speedSummary: speedSummary,
     renderPlans: renderPlans,
     selectAudience: selectAudience
   };
