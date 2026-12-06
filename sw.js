@@ -1,4 +1,4 @@
-const CACHE_NAME = 'futunet-cache-v69';
+const CACHE_NAME = 'futunet-cache-v70';
 
 // Assets críticos que deben cachearse (verificados como existentes)
 const CRITICAL_ASSETS = [
@@ -260,12 +260,14 @@ self.addEventListener('install', event => {
         console.log('[Service Worker] Caching App Shell');
 
         // Cachear críticos (fallo total si alguno falla)
-        await cache.addAll(CRITICAL_ASSETS);
+        // cache: 'reload' evita que la precarga reutilice copias viejas de la
+        // caché HTTP del navegador (Firebase sirve con stale-while-revalidate).
+        await cache.addAll(CRITICAL_ASSETS.map(asset => new Request(asset, { cache: 'reload' })));
 
         // Cachear opcionales individualmente (sin romper la instalación)
         for (const asset of OPTIONAL_ASSETS) {
           try {
-            await cache.add(asset);
+            await cache.add(new Request(asset, { cache: 'reload' }));
           } catch (e) {
             console.warn('[Service Worker] Optional asset not cached:', asset, e.message);
           }
@@ -364,7 +366,9 @@ self.addEventListener('fetch', event => {
       if (cachedResponse) {
         // Return from cache, but fetch fresh in background for next time if it is a local asset
         if (event.request.url.startsWith(self.location.origin)) {
-          fetch(event.request).then(networkResponse => {
+          // Revalidar contra el servidor (no-cache usa ETag), no contra la
+          // caché HTTP, para que una imagen sustituida llegue al usuario.
+          fetch(event.request.url, { cache: 'no-cache', credentials: 'same-origin' }).then(networkResponse => {
             if (networkResponse && networkResponse.status === 200) {
               caches.open(CACHE_NAME).then(cache => {
                 cache.put(event.request, networkResponse);
