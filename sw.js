@@ -1,4 +1,4 @@
-const CACHE_NAME = 'futunet-cache-v68';
+const CACHE_NAME = 'futunet-cache-v69';
 
 // Assets críticos que deben cachearse (verificados como existentes)
 const CRITICAL_ASSETS = [

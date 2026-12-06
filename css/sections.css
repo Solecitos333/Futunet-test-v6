@@ -676,6 +676,13 @@ footer .nav-logo-name { color: #fff; font-size: 1.3rem; }
   object-fit: cover;
 }
 
+/* Fotos de producto del catálogo: mostrarlas completas sobre blanco. */
+.showcase-card__media img[src*="productos/catalogo/"],
+.catshowcase-card__media img[src*="productos/catalogo/"] {
+  object-fit: contain;
+  background: #ffffff;
+}
+
 .showcase-card__body {
   display: flex;
   flex-direction: column;

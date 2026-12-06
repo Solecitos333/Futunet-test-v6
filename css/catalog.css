@@ -52,7 +52,9 @@
 }
 
 /* ── Main Area ── */
-.ecom-main { flex: 1; }
+/* min-width: 0 evita que el hijo flex crezca hasta el max-content de las
+   tarjetas (descripciones en una línea) y desborde la cuadrícula. */
+.ecom-main { flex: 1; min-width: 0; }
 .catalog-heading-block {
   display: flex;
   flex-direction: column;
@@ -354,6 +356,12 @@
   transition: transform .6s cubic-bezier(.4,0,.2,1);
 }
 .product-card:hover .product-img-wrapper img { transform: scale(1.06); }
+/* Fotos de producto del catálogo (packshots cuadrados sobre blanco): mostrarlas
+   completas en vez de recortarlas al marco apaisado de la tarjeta. */
+.product-img-wrapper img[src*="productos/catalogo/"] {
+  object-fit: contain;
+  background: #ffffff;
+}
 .product-card__image-link {
   display: block;
   color: inherit;
