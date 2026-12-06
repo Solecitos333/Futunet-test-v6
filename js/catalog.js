@@ -39,9 +39,9 @@ function getCatalogDb() {
   return [];
 }
 
-if (typeof mockDatabase === 'undefined') {
-  var mockDatabase = (typeof window !== 'undefined' && window.mockDatabase) ? window.mockDatabase : [];
-}
+// No redeclarar mockDatabase aquí: backup_data.js la define con `const` en el
+// ámbito global y un `var` homónimo provoca un SyntaxError que impide cargar
+// catalog.js completo (buscador y listado). getCatalogDb() cubre su ausencia.
 
 
 /**
