@@ -99,8 +99,9 @@
   }
 
   function isOverdue(dueDate, balance, now = new Date()) {
-    if (toNumber(balance) <= 0) return false;
-    const due = String(dueDate || '').slice(0, 10);
+    if (roundMoney(balance) <= 0) return false;
+    const parsed = parseDateOnly(dueDate);
+    const due = parsed ? toLocalDateInput(parsed) : String(dueDate || '').slice(0, 10);
     return /^\d{4}-\d{2}-\d{2}$/.test(due) && due < toLocalDateInput(now);
   }
 
@@ -178,7 +179,8 @@
     let taxableCents = 0;
     let itbisCents = 0;
 
-    (Array.isArray(items) ? items : []).forEach(item => {
+    (Array.isArray(items) ? items : []).forEach(rawItem => {
+      const item = rawItem && typeof rawItem === 'object' ? rawItem : {};
       const price = Math.max(0, toNumber(item.price));
       const qty = Math.max(0, toNumber(item.qty, 1));
       const discountPct = Math.min(100, Math.max(0, toNumber(item.discount)));
@@ -239,18 +241,19 @@
   }
 
   function ncfRangeStatus(settings = {}, type, issueDate = new Date()) {
+    const cfg = settings && typeof settings === 'object' ? settings : {};
     const normalizedType = String(type || '').toUpperCase();
     if (!NCF_TYPES.includes(normalizedType)) throw new Error('Tipo de NCF no soportado.');
     const key = `ncf${normalizedType}`;
-    const next = Math.max(1, Math.trunc(toNumber(settings[`${key}Seq`], 1)));
-    const start = Math.max(1, Math.trunc(toNumber(settings[`${key}Start`], 1)));
-    const end = Math.min(99999999, Math.max(start, Math.trunc(toNumber(settings[`${key}End`], 99999999))));
-    const expiry = String(settings[`${key}Expiry`] || '').slice(0, 10);
+    const next = Math.max(1, Math.trunc(toNumber(cfg[`${key}Seq`], 1)));
+    const start = Math.max(1, Math.trunc(toNumber(cfg[`${key}Start`], 1)));
+    const end = Math.min(99999999, Math.max(start, Math.trunc(toNumber(cfg[`${key}End`], 99999999))));
+    const expiry = String(cfg[`${key}Expiry`] || '').slice(0, 10);
     const issue = toLocalDateInput(parseDateOnly(issueDate) || issueDate);
     const expired = Boolean(expiry && issue > expiry);
     const exhausted = next < start || next > end;
     const remaining = exhausted ? 0 : Math.max(0, end - next + 1);
-    const warningThreshold = Math.max(1, Math.trunc(toNumber(settings.ncfLowStockWarning, 25)));
+    const warningThreshold = Math.max(1, Math.trunc(toNumber(cfg.ncfLowStockWarning, 25)));
     return {
       type: normalizedType,
       next,
@@ -272,7 +275,8 @@
     return status;
   }
 
-  function resolveLineTax(line = {}) {
+  function resolveLineTax(rawLine = {}) {
+    const line = rawLine && typeof rawLine === 'object' ? rawLine : {};
     const price = Math.max(0, toNumber(line.price));
     const qty = Math.max(0, toNumber(line.qty, 1));
     const discount = Math.min(100, Math.max(0, toNumber(line.discount)));
@@ -310,12 +314,18 @@
     return roundMoney(toNumber(doc.total) + toNumber(doc.debitedAmount) - toNumber(doc.creditedAmount));
   }
 
+  // Cobro neto efectivo: cobros menos devoluciones, acotado a >= 0.
+  function invoiceEffectivePaid(invoice) {
+    const doc = invoice || {};
+    return Math.max(0, roundMoney(toNumber(doc.paidAmount) - toNumber(doc.refundedAmount)));
+  }
+
   // Balance pendiente real: neto menos lo cobrado efectivamente (cobros menos
   // devoluciones). Las notas de crédito/débito no tienen balance propio.
   function invoiceBalance(invoice) {
     const doc = invoice || {};
     if (doc.docType === 'credit_note' || doc.docType === 'debit_note') return 0;
-    const effectivePaid = toNumber(doc.paidAmount) - toNumber(doc.refundedAmount);
+    const effectivePaid = invoiceEffectivePaid(doc);
     return Math.max(0, roundMoney(invoiceNetTotal(doc) - effectivePaid));
   }
 
@@ -414,16 +424,19 @@
   }
 
   function paymentBucketsFor607(invoice, allPayments = []) {
-    const total = Math.max(0, roundMoney(invoice && invoice.total));
     const buckets = { cash: 0, transfer: 0, card: 0, credit: 0, gift: 0, barter: 0, other: 0 };
-    const invoicePayments = allPayments.filter(payment => payment.invoiceId === invoice.id);
+    if (!invoice || typeof invoice !== 'object') return buckets;
+    const total = Math.max(0, roundMoney(invoice.total));
+    const invoicePayments = (Array.isArray(allPayments) ? allPayments : []).filter(
+      payment => payment && payment.invoiceId === invoice.id
+    );
 
     invoicePayments.forEach(payment => {
       const amount = Math.max(0, roundMoney(payment.amount));
       const method = String(payment.method || '').toLowerCase();
-      if (method.includes('efectivo')) buckets.cash += amount;
+      if (method.includes('efectivo') || method === 'cash') buckets.cash += amount;
       else if (method.includes('transfer') || method.includes('cheque') || method.includes('depósito') || method.includes('deposito')) buckets.transfer += amount;
-      else if (method.includes('tarjeta') || method.includes('nfc') || method.includes('contactless')) buckets.card += amount;
+      else if (method.includes('tarjeta') || method.includes('nfc') || method.includes('contactless') || method === 'card') buckets.card += amount;
       else if (method.includes('bono') || method.includes('certificado')) buckets.gift += amount;
       else if (method.includes('permuta')) buckets.barter += amount;
       else buckets.other += amount;
@@ -434,17 +447,18 @@
       const legacyPaid = Math.min(total, Math.max(0, roundMoney(invoice.paidAmount)));
       const legacyMethod = String(invoice.paymentMethod || invoice.paymentTerms || invoice.paymentTerm || '').toLowerCase();
       if (legacyMethod.includes('transfer') || legacyMethod.includes('cheque')) buckets.transfer = legacyPaid;
-      else if (legacyMethod.includes('tarjeta') || legacyMethod.includes('nfc')) buckets.card = legacyPaid;
+      else if (legacyMethod.includes('tarjeta') || legacyMethod.includes('nfc') || legacyMethod === 'card') buckets.card = legacyPaid;
       else buckets.cash = legacyPaid;
       allocated = legacyPaid;
     }
 
+    const fullyAllocated = allocated >= total - 0.005 && total > 0;
     if (allocated > total && allocated > 0) {
       const factor = total / allocated;
       Object.keys(buckets).forEach(key => { buckets[key] = roundMoney(buckets[key] * factor); });
       allocated = Object.values(buckets).reduce((sum, value) => sum + value, 0);
     }
-    buckets.credit = roundMoney(Math.max(0, total - allocated));
+    buckets.credit = fullyAllocated ? 0 : roundMoney(Math.max(0, total - allocated));
     Object.keys(buckets).forEach(key => { buckets[key] = roundMoney(buckets[key]); });
     return buckets;
   }
@@ -500,7 +514,9 @@
     const typeId = rnc.length === 9 ? 1 : (rnc.length === 11 ? 2 : 3);
     const services = roundMoney(purchase && purchase.servicesAmount);
     const goods = roundMoney(purchase && (
-      purchase.goodsAmount !== undefined ? purchase.goodsAmount : purchase.subtotal
+      purchase.goodsAmount !== undefined
+        ? purchase.goodsAmount
+        : (services > 0 ? Math.max(0, toNumber(purchase.subtotal) - services) : purchase.subtotal)
     ));
     const totalBeforeTax = roundMoney(services + goods);
     return [
@@ -566,7 +582,8 @@
 
   function calculateCommercialMetrics(items, globalDiscountPct = 0) {
     const rows = Array.isArray(items) ? items : [];
-    const globalRate = Math.min(100, Math.max(0, toNumber(globalDiscountPct))) / 100;
+    const clampedGlobalPct = Math.min(100, Math.max(0, toNumber(globalDiscountPct)));
+    const globalRate = clampedGlobalPct / 100;
     let netSales = 0;
     let knownCostSales = 0;
     let totalCost = 0;
@@ -580,7 +597,7 @@
       const lineNet = price * quantity * (1 - (lineDiscountPct / 100)) * (1 - globalRate);
       netSales += lineNet;
       maxLineDiscountPct = Math.max(maxLineDiscountPct, lineDiscountPct);
-      if (item && item.unitCost !== undefined && item.unitCost !== null && item.unitCost !== '') {
+      if (item && item.unitCost !== undefined && item.unitCost !== null && item.unitCost !== '' && Number.isFinite(Number(item.unitCost))) {
         const unitCost = Math.max(0, toNumber(item.unitCost));
         totalCost += unitCost * quantity;
         knownCostSales += lineNet;
@@ -599,9 +616,9 @@
       costCoveragePct,
       coveredRows,
       totalRows: rows.length,
-      globalDiscountPct: roundMoney(globalDiscountPct),
+      globalDiscountPct: roundMoney(clampedGlobalPct),
       maxLineDiscountPct: roundMoney(maxLineDiscountPct),
-      maxDiscountPct: roundMoney(Math.max(toNumber(globalDiscountPct), maxLineDiscountPct))
+      maxDiscountPct: roundMoney(Math.max(clampedGlobalPct, maxLineDiscountPct))
     };
   }
 
@@ -662,7 +679,101 @@
     return (hash >>> 0).toString(36);
   }
 
+﻿  // ─── Reporte Z / cierre de caja (M3B) ───
+  function requireOpenCashSession(session) {
+    if (!session || typeof session !== 'object' || !session.id) {
+      throw new Error('Debes abrir una sesión de caja antes de vender en el POS.');
+    }
+    if (session.status && session.status !== 'open') {
+      throw new Error('La sesión de caja está cerrada. Abre una nueva para vender.');
+    }
+    return true;
+  }
+
+  function expectedCashFor(session) {
+    const s = session || {};
+    return roundMoney(toNumber(s.initialCash) + toNumber(s.salesCash));
+  }
+
+  function buildZReport(session, invoices, options) {
+    const opts = options || {};
+    if (!session || typeof session !== 'object') throw new Error('Sesión de caja requerida para el reporte Z.');
+    const sessionId = String(session.id || '');
+    const byMethod = { cash: 0, card: 0, transfer: 0, credit: 0, other: 0 };
+    const sales = [];
+    const cancelled = [];
+    (Array.isArray(invoices) ? invoices : []).forEach(inv => {
+      if (!inv || typeof inv !== 'object') return;
+      if (sessionId && String(inv.cashSessionId || '') !== sessionId) return;
+      if (inv.docType && inv.docType !== 'invoice') return;
+      const total = roundMoney(inv.total);
+      const entry = { id: inv.id || '', number: String(inv.invoiceNumber || ''), total, method: String(inv.paymentMethod || '') };
+      if (inv.status === 'cancelled') { cancelled.push(entry); return; }
+      sales.push(entry);
+      const group = paymentMethodGroup(inv.paymentMethod);
+      byMethod[group] = roundMoney(byMethod[group] + total);
+    });
+    const salesTotal = roundMoney(sales.reduce((sum, s) => sum + s.total, 0));
+    const cancelledTotal = roundMoney(cancelled.reduce((sum, s) => sum + s.total, 0));
+    const expectedCash = expectedCashFor(session);
+    const hasReal = session.realCash !== undefined && session.realCash !== null && session.realCash !== '' && Number.isFinite(Number(session.realCash));
+    const realCash = hasReal ? roundMoney(session.realCash) : null;
+    return {
+      sessionId,
+      openedBy: String(session.openedBy || ''),
+      openedAt: opts.openedAt || '',
+      closedAt: opts.closedAt || '',
+      initialCash: roundMoney(session.initialCash),
+      sessionTotals: {
+        cash: roundMoney(session.salesCash),
+        card: roundMoney(roundMoney(session.salesCard) + roundMoney(session.salesNfc)),
+        transfer: roundMoney(session.salesTransfer),
+        credit: roundMoney(session.salesCredit)
+      },
+      byMethod,
+      salesCount: sales.length,
+      salesTotal,
+      cancelledCount: cancelled.length,
+      cancelledTotal,
+      cancelled,
+      expectedCash,
+      realCash,
+      difference: hasReal ? roundMoney(realCash - expectedCash) : null,
+      notes: String(session.notes || '')
+    };
+  }
+
+  function zReportToCsv(report) {
+    const r = report || {};
+    const t = r.sessionTotals || {};
+    const num = v => (v === null || v === undefined ? '' : (typeof v === 'number' ? String(v) : csvCell(v)));
+    const rows = [
+      ['Campo', 'Valor'],
+      ['Sesion', r.sessionId], ['Cajero', r.openedBy], ['Apertura', r.openedAt], ['Cierre', r.closedAt],
+      ['Fondo inicial', r.initialCash],
+      ['Ventas efectivo', t.cash], ['Ventas tarjeta/NFC', t.card],
+      ['Ventas transferencia', t.transfer], ['Ventas credito', t.credit],
+      ['Cantidad de ventas', r.salesCount], ['Total ventas', r.salesTotal],
+      ['Anulaciones', r.cancelledCount], ['Total anulado', r.cancelledTotal],
+      ['Efectivo esperado', r.expectedCash], ['Efectivo contado', r.realCash],
+      ['Diferencia', r.difference], ['Notas', r.notes]
+    ];
+    return rows.map(([k, v]) => `${csvCell(k)},${num(v)}`).join('\r\n');
+  }
+
+  function matchPosProductByCode(products, code) {
+    const needle = String(code || '').trim().toLowerCase();
+    if (!needle || !Array.isArray(products)) return null;
+    return products.find(p => p && ((p.barcode && String(p.barcode).trim().toLowerCase() === needle) ||
+      (p.sku && String(p.sku).trim().toLowerCase() === needle))) || null;
+  }
+
   return {
+    requireOpenCashSession,
+    expectedCashFor,
+    buildZReport,
+    zReportToCsv,
+    matchPosProductByCode,
     NCF_TYPES,
     SUPPORTED_COMPANY_CODES,
     RESTAURANT_ORDER_STATUSES,
@@ -690,6 +801,7 @@
     assertNcfRangeAvailable,
     resolveLineTax,
     paymentStatus,
+    invoiceEffectivePaid,
     invoiceNetTotal,
     invoiceBalance,
     normalizeTableName,

@@ -108,7 +108,7 @@
           ? String(userData.companyCode).toLowerCase().replace(/^futunet$/, 'futunetsrl')
           : '';
         const activeCompany = assignedCompany || (sessionStorage.getItem('active_company_code') || 'CREATICOS').toLowerCase();
-        const supportedCompanies = ['creaticos', 'futunetsrl', 'panitas'];
+        const supportedCompanies = ['creaticos', 'futunetsrl'];
 
         if (!supportedCompanies.includes(activeCompany)) {
           window.location.href = resolveTarget('mi-cuenta.html');
@@ -133,7 +133,6 @@
         const tenantOperatorRole = activeCompany + '_operator';
         const tenantUserRole = activeCompany + '_user';
         const tenantUsuarioRole = activeCompany + '_usuario';
-        const tenantKitchenRole = activeCompany + '_kitchen';
 
         const hasAdminPrivilege = roles.includes('superadmin') || 
                                   roles.includes('admin') || 
@@ -145,8 +144,7 @@
                                      roles.includes('erp_operator') || 
                                      roles.includes(tenantOperatorRole) ||
                                      roles.includes(tenantUserRole) ||
-                                     roles.includes(tenantUsuarioRole) ||
-                                     (activeCompany === 'panitas' && roles.includes(tenantKitchenRole));
+                                     roles.includes(tenantUsuarioRole);
 
         if (minRole === 'erp_admin') {
           if (!hasAdminPrivilege) {

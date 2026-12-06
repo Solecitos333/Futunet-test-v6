@@ -314,6 +314,7 @@ self.addEventListener('fetch', event => {
     '/js/erp-extensions.js',
     '/js/billing-workflows.js',
     '/js/billing-events.js',
+    '/js/billing-bootstrap.js',
     '/js/admin-panel.js',
     '/js/admin-financing.js',
     '/js/user-panel.js',

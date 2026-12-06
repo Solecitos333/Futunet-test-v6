@@ -15,6 +15,8 @@ window.ERPBillingWorkflows = (function () {
   let templates = [];
   let reminders = [];
   let approvals = [];
+  let parkedDrafts = [];
+  let dialogSequence = 0;
 
   function db() { return window.FutunetFirebase.db; }
   function serverTime() { return firebase.firestore.FieldValue.serverTimestamp(); }
@@ -61,7 +63,10 @@ window.ERPBillingWorkflows = (function () {
       window.open(url, '_blank', 'noopener,noreferrer');
     }
   }
-  function notify(message, type = 'info') { window.ERPBilling.showToast(message, type); }
+  function notify(message, type = 'info') {
+    const normalizedType = type === 'error' ? 'danger' : (type || 'info');
+    window.ERPBilling.showToast(message, normalizedType);
+  }
   async function safeCopyText(text) {
     if (navigator.clipboard && navigator.clipboard.writeText) {
       try {
@@ -100,11 +105,14 @@ window.ERPBillingWorkflows = (function () {
   function openDialog(title, content, className = '') {
     const doc = domDocument();
     if (!doc) return { overlay: null, close: () => {} };
+    const previousFocus = doc.activeElement;
+    dialogSequence += 1;
+    const titleId = `erp-dialog-title-${dialogSequence}`;
     const overlay = doc.createElement('div');
     overlay.className = 'erp-action-dialog is-open';
-    overlay.innerHTML = `<section class="erp-action-dialog-card commercial-document-dialog ${escapeHTML(className)}" role="dialog" aria-modal="true">
-      <div class="commercial-card-header" style="padding:0 0 16px;margin-bottom:16px;">
-        <h2 style="margin:0;font-size:1.12rem;"></h2>
+    overlay.innerHTML = `<section class="erp-action-dialog-card commercial-document-dialog ${escapeHTML(className)}" role="dialog" aria-modal="true" aria-labelledby="${escapeAttr(titleId)}">
+      <div class="commercial-card-header erp-action-dialog-header">
+        <h2 id="${escapeAttr(titleId)}" class="erp-action-dialog-title"></h2>
         <button type="button" class="table-btn table-btn-secondary" data-close-dialog aria-label="Cerrar">×</button>
       </div>
       <div data-dialog-content></div>
@@ -112,12 +120,65 @@ window.ERPBillingWorkflows = (function () {
     const h2El = overlay.querySelector('h2');
     if (h2El) h2El.textContent = title;
     const dialogContent = overlay.querySelector('[data-dialog-content]');
-    if (dialogContent) dialogContent.append(content);
-    const close = () => overlay.remove();
+    if (dialogContent && content != null) dialogContent.append(content);
+
+    const getFocusable = () => Array.from(overlay.querySelectorAll(
+      'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    )).filter(el => !el.hidden && el.getAttribute('aria-hidden') !== 'true');
+
+    let closed = false;
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      doc.removeEventListener('keydown', onKeydown, true);
+      overlay.remove();
+      if (!doc.querySelector('.erp-action-dialog.is-open, .admin-modal.is-open')) {
+        doc.body.classList.remove('erp-modal-open');
+      }
+      if (previousFocus && typeof previousFocus.focus === 'function') {
+        try { previousFocus.focus(); } catch (e) {}
+      }
+    };
+
+    const onKeydown = event => {
+      if (event.key === 'Escape') {
+        const openDialogs = Array.from(doc.querySelectorAll('.erp-action-dialog.is-open'));
+        const topmost = openDialogs[openDialogs.length - 1];
+        if (topmost && topmost !== overlay) return;
+        event.preventDefault();
+        if (typeof event.stopImmediatePropagation === 'function') {
+          event.stopImmediatePropagation();
+        }
+        close();
+        return;
+      }
+      if (event.key !== 'Tab') return;
+      const focusable = getFocusable();
+      if (!focusable.length) {
+        event.preventDefault();
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && doc.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && doc.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+
     overlay.querySelector('[data-close-dialog]')?.addEventListener('click', close);
     overlay.addEventListener('click', event => { if (event.target === overlay) close(); });
+    doc.addEventListener('keydown', onKeydown, true);
+    doc.body.classList.add('erp-modal-open');
     doc.body.appendChild(overlay);
-    setTimeout(() => overlay.querySelector('input,select,button')?.focus(), 0);
+    setTimeout(() => {
+      if (closed) return;
+      const focusable = getFocusable();
+      (overlay.querySelector('input:not([disabled]), select:not([disabled]), textarea:not([disabled])') || focusable[0] || overlay.querySelector('button'))?.focus();
+    }, 0);
     return { overlay, close };
   }
 
@@ -161,6 +222,7 @@ window.ERPBillingWorkflows = (function () {
         const priceInput = row.querySelector('.row-price');
         const qtyInput = row.querySelector('.row-qty');
         const taxInput = row.querySelector('.row-tax');
+        const rateSelect = row.querySelector('.row-tax-rate');
         const discountInput = row.querySelector('.row-discount');
 
         const productId = idInput?.value || 'custom';
@@ -169,7 +231,10 @@ window.ERPBillingWorkflows = (function () {
         const qty = Number(qtyInput?.value || 1);
         const tax = Number(taxInput?.value || 0);
         const taxMode = taxInput?.dataset?.override === 'true' ? 'amount' : 'rate';
-        const taxRate = Number(taxInput?.dataset?.percent || 0);
+        const storedPercent = taxInput?.dataset?.percent;
+        const parsedStoredPercent = (storedPercent !== undefined && storedPercent !== '') ? Number(storedPercent) : NaN;
+        const selectPercent = (rateSelect && rateSelect.value !== 'custom' && rateSelect.value !== '') ? Number(rateSelect.value) : NaN;
+        const taxRate = Number.isFinite(parsedStoredPercent) ? parsedStoredPercent : (Number.isFinite(selectPercent) ? selectPercent : 0);
         const discount = Number(discountInput?.value || 0);
         const costVal = costInput?.value;
         const unitCost = (costVal === '' || costVal == null) ? null : Number(costVal);
@@ -289,10 +354,11 @@ window.ERPBillingWorkflows = (function () {
     if (!form) return;
     const data = documentSnapshotFromForm(form);
     if (!meaningfulDraft(data)) return;
+    const activeCompany = currentCompanyCode();
     try {
       const savedAt = Date.now();
       localStorage.setItem(localDraftKey(), JSON.stringify({ data, savedAt }));
-      latestDraft = { id: draftId(), ownerId: (user && user.uid) ? user.uid : 'local', companyCode, formType: 'invoice-editor', data, updatedAt: new Date(savedAt) };
+      latestDraft = { id: draftId(), ownerId: (user && user.uid) ? user.uid : 'local', companyCode: activeCompany, formType: 'invoice-editor', data, updatedAt: new Date(savedAt) };
       lastDraftWrite = savedAt;
     } catch (e) {
       console.warn('Unable to synchronously flush draft to localStorage', e);
@@ -307,16 +373,17 @@ window.ERPBillingWorkflows = (function () {
     }
     setDraftStatus('Guardando borrador…', 'saving');
     const savedAt = Date.now();
+    const activeCompany = currentCompanyCode();
     try {
       localStorage.setItem(localDraftKey(), JSON.stringify({ data, savedAt }));
     } catch (e) {
       console.warn('Local draft write error', e);
     }
-    latestDraft = { id: draftId(), ownerId: (user && user.uid) ? user.uid : 'local', companyCode, formType: 'invoice-editor', data, updatedAt: new Date(savedAt) };
+    latestDraft = { id: draftId(), ownerId: (user && user.uid) ? user.uid : 'local', companyCode: activeCompany, formType: 'invoice-editor', data, updatedAt: new Date(savedAt) };
     lastDraftWrite = savedAt;
 
     if (user && user.uid && typeof collection === 'function') {
-      const payload = { ownerId: user.uid, companyCode, formType: 'invoice-editor', data, updatedAt: serverTime() };
+      const payload = { ownerId: user.uid, companyCode: activeCompany, formType: 'invoice-editor', data, updatedAt: serverTime() };
       try {
         await collection('billing_drafts').doc(draftId()).set(payload, { merge: true });
         setDraftStatus(`Borrador guardado a las ${new Date().toLocaleTimeString('es-DO', { hour: '2-digit', minute: '2-digit' })}`, 'saved');
@@ -477,6 +544,231 @@ window.ERPBillingWorkflows = (function () {
     }
   }
 
+  function localParkedDraftsKey() {
+    const uid = (user && user.uid) ? user.uid : 'local';
+    return `erp_billing_parked_drafts_${currentCompanyCode()}_${uid}`;
+  }
+
+  function parkedDraftDocId() {
+    const uid = (user && user.uid) ? user.uid : 'local';
+    return `${uid}_invoice_editor_parked`;
+  }
+
+  function normalizeParkedDraftEntry(entry) {
+    if (!entry || typeof entry !== 'object') return null;
+    const draftKey = String(entry.draftId || '').trim();
+    const data = entry.data && typeof entry.data === 'object' ? entry.data : null;
+    if (!draftKey || !data || !meaningfulDraft(data)) return null;
+    const parkedAt = Number(entry.parkedAt || entry.updatedAt || Date.now());
+    const updatedAt = Number(entry.updatedAt || parkedAt || Date.now());
+    return {
+      draftId: draftKey,
+      docType: data.docType || entry.docType || 'invoice',
+      clientName: String(data.clientName || entry.clientName || '').trim(),
+      itemCount: Number.isFinite(Number(entry.itemCount))
+        ? Number(entry.itemCount)
+        : (Array.isArray(data.items) ? data.items.length : 0),
+      total: Number.isFinite(Number(entry.total)) ? Number(entry.total) : 0,
+      parkedAt: Number.isFinite(parkedAt) ? parkedAt : Date.now(),
+      updatedAt: Number.isFinite(updatedAt) ? updatedAt : Date.now(),
+      data
+    };
+  }
+
+  function readLocalParkedDrafts() {
+    if (typeof localStorage === 'undefined') return [];
+    try {
+      const active = currentCompanyCode();
+      const uid = (user && user.uid) ? user.uid : 'local';
+      let raw = localStorage.getItem(`erp_billing_parked_drafts_${active}_${uid}`);
+      if (!raw && (active === 'FUTUNETSRL' || active === 'FUTUNET')) {
+        const alias = active === 'FUTUNETSRL' ? 'FUTUNET' : 'FUTUNETSRL';
+        raw = localStorage.getItem(`erp_billing_parked_drafts_${alias}_${uid}`);
+      }
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      const list = Array.isArray(parsed) ? parsed : (parsed && Array.isArray(parsed.drafts) ? parsed.drafts : []);
+      return list.map(normalizeParkedDraftEntry).filter(Boolean);
+    } catch (e) {
+      console.warn('Unable to read local parked drafts', e);
+      return [];
+    }
+  }
+
+  function writeLocalParkedDrafts(list) {
+    if (typeof localStorage === 'undefined') return;
+    try {
+      localStorage.setItem(localParkedDraftsKey(), JSON.stringify(list));
+    } catch (e) {
+      console.warn('Unable to write local parked drafts', e);
+    }
+  }
+
+  async function syncParkedDraftsToCloud(list) {
+    if (!user || !user.uid || typeof collection !== 'function') return { synced: false };
+    const activeCompany = currentCompanyCode();
+    try {
+      const ref = collection('billing_drafts').doc(parkedDraftDocId());
+      if (!list.length) {
+        await ref.delete();
+      } else {
+        await ref.set({
+          ownerId: user.uid,
+          companyCode: activeCompany,
+          formType: 'invoice-editor',
+          data: { drafts: list },
+          updatedAt: serverTime()
+        }, { merge: true });
+      }
+      return { synced: true };
+    } catch (error) {
+      console.warn('Unable to sync parked drafts to cloud', error);
+      return { synced: false };
+    }
+  }
+
+  function renderParkedDrafts() {
+    const doc = domDocument();
+    const panel = doc?.getElementById('billing-parked-drafts-panel');
+    const countEl = doc?.getElementById('billing-parked-drafts-count');
+    const listEl = doc?.getElementById('billing-parked-drafts-list');
+    if (!panel || !listEl) return;
+
+    if (!parkedDrafts.length) {
+      panel.hidden = true;
+      panel.setAttribute('hidden', '');
+      if (countEl) countEl.textContent = '0';
+      listEl.innerHTML = '';
+      return;
+    }
+
+    panel.hidden = false;
+    panel.removeAttribute('hidden');
+    if (countEl) countEl.textContent = String(parkedDrafts.length);
+    listEl.innerHTML = parkedDrafts.map(item => {
+      const docLabel = item.docType === 'quote' ? 'Cotización' : (item.docType === 'proforma' ? 'Proforma' : 'Factura');
+      const clientLabel = item.clientName || 'Sin cliente';
+      const countText = `${item.itemCount} ítem${item.itemCount === 1 ? '' : 's'}`;
+      return `<article class="commercial-list-item" data-parked-draft-id="${escapeAttr(item.draftId)}">
+        <div>
+          <strong>${escapeHTML(docLabel)} · ${escapeHTML(clientLabel)}</strong>
+          <small>${escapeHTML(countText)} · ${escapeHTML(money(item.total))} · Aparcado: ${escapeHTML(timeLabel(item.parkedAt))}</small>
+        </div>
+        <div class="commercial-list-actions">
+          <button type="button" class="table-btn table-btn-label table-btn-primary" data-erp-click="ERPBillingWorkflows.resumeParkedDraft('${escapeAttr(item.draftId)}')">Reanudar</button>
+          <button type="button" class="table-btn table-btn-label table-btn-danger" data-erp-click="ERPBillingWorkflows.discardParkedDraft('${escapeAttr(item.draftId)}')">Descartar</button>
+        </div>
+      </article>`;
+    }).join('');
+  }
+
+  async function loadParkedDrafts() {
+    const localList = readLocalParkedDrafts();
+    let cloudList = [];
+    let cloudDate = null;
+    if (user && user.uid && typeof collection === 'function') {
+      try {
+        const docSnap = await collection('billing_drafts').doc(parkedDraftDocId()).get();
+        if (docSnap.exists) {
+          const docData = docSnap.data() || {};
+          const rawDrafts = docData.data && Array.isArray(docData.data.drafts) ? docData.data.drafts : [];
+          cloudList = rawDrafts.map(normalizeParkedDraftEntry).filter(Boolean);
+          cloudDate = asDate(docData.updatedAt);
+        }
+      } catch (error) {
+        console.warn('Cloud parked drafts unavailable', error);
+      }
+    }
+
+    const newestLocalTs = localList.reduce((max, item) => Math.max(max, Number(item.updatedAt || item.parkedAt || 0)), 0);
+    if (cloudList.length && (!localList.length || (cloudDate && cloudDate.getTime() >= newestLocalTs))) {
+      parkedDrafts = cloudList;
+      writeLocalParkedDrafts(parkedDrafts);
+    } else {
+      parkedDrafts = localList;
+    }
+
+    renderParkedDrafts();
+    return parkedDrafts.slice();
+  }
+
+  async function parkCurrentDraft() {
+    const data = documentSnapshotFromForm();
+    if (!meaningfulDraft(data)) {
+      notify('Agrega datos del cliente o artículos antes de aparcar el borrador.', 'warning');
+      return null;
+    }
+
+    const totals = Core ? Core.calculateInvoiceTotals(data.items || [], Number(data.discountPct || 0)) : { total: 0 };
+    const now = Date.now();
+    const entry = normalizeParkedDraftEntry({
+      draftId: `draft_${now}_${Math.random().toString(36).slice(2, 7)}`,
+      docType: data.docType || 'invoice',
+      clientName: data.clientName || '',
+      itemCount: Array.isArray(data.items) ? data.items.length : 0,
+      total: Number(totals.total || 0),
+      parkedAt: now,
+      updatedAt: now,
+      data
+    });
+
+    const baseList = parkedDrafts.length ? parkedDrafts : readLocalParkedDrafts();
+    parkedDrafts = [entry, ...baseList].slice(0, 20);
+    writeLocalParkedDrafts(parkedDrafts);
+    await syncParkedDraftsToCloud(parkedDrafts);
+
+    if (window.ERPBilling && typeof window.ERPBilling.clearInvoiceForm === 'function') {
+      window.ERPBilling.clearInvoiceForm();
+    }
+    await clearLatestDraft();
+    renderParkedDrafts();
+    setDraftStatus('Borrador aparcado. Puedes iniciar otro documento.', 'saved');
+    notify('Borrador aparcado. Puedes retomarlo desde la lista cuando quieras.', 'success');
+    return entry;
+  }
+
+  async function resumeParkedDraft(targetDraftId) {
+    if (!parkedDrafts.length) {
+      parkedDrafts = readLocalParkedDrafts();
+    }
+    const idx = parkedDrafts.findIndex(item => item.draftId === targetDraftId);
+    if (idx < 0) {
+      notify('El borrador aparcado ya no está disponible.', 'warning');
+      renderParkedDrafts();
+      return false;
+    }
+
+    const entry = parkedDrafts[idx];
+    parkedDrafts = parkedDrafts.filter(item => item.draftId !== targetDraftId);
+    writeLocalParkedDrafts(parkedDrafts);
+    await syncParkedDraftsToCloud(parkedDrafts);
+
+    if (window.ERPBilling && typeof window.ERPBilling.populateInvoiceForm === 'function') {
+      window.ERPBilling.populateInvoiceForm(entry.data, { title: 'Borrador reanudado' });
+    }
+    renderParkedDrafts();
+    setDraftStatus('Borrador reanudado; revisa antes de guardar', 'warning');
+    notify('Borrador reanudado en el editor.', 'success');
+    return true;
+  }
+
+  async function discardParkedDraft(targetDraftId) {
+    if (!parkedDrafts.length) {
+      parkedDrafts = readLocalParkedDrafts();
+    }
+    const next = parkedDrafts.filter(item => item.draftId !== targetDraftId);
+    if (next.length === parkedDrafts.length) {
+      notify('El borrador aparcado ya no está disponible.', 'warning');
+      return false;
+    }
+    parkedDrafts = next;
+    writeLocalParkedDrafts(parkedDrafts);
+    await syncParkedDraftsToCloud(parkedDrafts);
+    renderParkedDrafts();
+    notify('Borrador aparcado descartado.', 'success');
+    return true;
+  }
+
   function updateFormCommercialMetrics(items, globalDiscountPct) {
     const metrics = Core.calculateCommercialMetrics(items, globalDiscountPct);
     const settings = currentSettings();
@@ -490,20 +782,20 @@ window.ERPBillingWorkflows = (function () {
     const coverageValue = doc.getElementById('commercial-coverage-value');
     const guidance = doc.getElementById('commercial-margin-guidance');
     card.classList.remove('is-healthy', 'is-warning', 'is-danger');
-    coverageValue.textContent = `${metrics.costCoveragePct.toFixed(0)}%`;
+    if (coverageValue) coverageValue.textContent = `${metrics.costCoveragePct.toFixed(0)}%`;
     if (metrics.costCoveragePct < coverageRequired) {
-      marginValue.textContent = 'Cobertura insuficiente';
-      profitValue.textContent = metrics.coveredRows ? money(metrics.grossProfit) : '—';
-      guidance.textContent = `Faltan costos en parte de la propuesta. Se requiere ${coverageRequired}% de cobertura para controlar el margen.`;
+      if (marginValue) marginValue.textContent = 'Cobertura insuficiente';
+      if (profitValue) profitValue.textContent = metrics.coveredRows ? money(metrics.grossProfit) : '—';
+      if (guidance) guidance.textContent = `Faltan costos en parte de la propuesta. Se requiere ${coverageRequired}% de cobertura para controlar el margen.`;
       card.classList.add('is-warning');
     } else {
-      marginValue.textContent = `${metrics.marginPct.toFixed(1)}%`;
-      profitValue.textContent = money(metrics.grossProfit);
+      if (marginValue) marginValue.textContent = `${metrics.marginPct.toFixed(1)}%`;
+      if (profitValue) profitValue.textContent = money(metrics.grossProfit);
       if (metrics.marginPct < marginRequired) {
-        guidance.textContent = `El margen está por debajo de la política de ${marginRequired}%. Requerirá aprobación administrativa.`;
+        if (guidance) guidance.textContent = `El margen está por debajo de la política de ${marginRequired}%. Requerirá aprobación administrativa.`;
         card.classList.add('is-danger');
       } else {
-        guidance.textContent = `La operación cumple el margen mínimo configurado de ${marginRequired}%.`;
+        if (guidance) guidance.textContent = `La operación cumple el margen mínimo configurado de ${marginRequired}%.`;
         card.classList.add('is-healthy');
       }
     }
@@ -627,16 +919,16 @@ window.ERPBillingWorkflows = (function () {
       const meta = Core.quoteWorkflowMeta(item.workflowStatus, item.validUntil || item.dueDate);
       const activity = item.clientRespondedAt || item.sharedAt || item.updatedAt || item.createdAt;
       const actions = [
-        `<button type="button" class="table-btn table-btn-primary" title="Ver" data-erp-click="ERPBilling.viewInvoice('${escapeAttr(item.id)}')">Ver</button>`,
-        `<button type="button" class="table-btn table-btn-secondary" title="Compartir" data-erp-click="ERPBillingWorkflows.openShareDialog('${escapeAttr(item.id)}')">Compartir</button>`,
-        `<button type="button" class="table-btn table-btn-secondary" title="Duplicar" data-erp-click="ERPBilling.duplicateDocument('${escapeAttr(item.id)}')">Duplicar</button>`,
-        `<button type="button" class="table-btn table-btn-secondary" title="Historial" data-erp-click="ERPBillingWorkflows.openHistoryDialog('${escapeAttr(item.id)}')">Historial</button>`
+        `<button type="button" class="table-btn table-btn-label table-btn-primary" title="Ver" data-erp-click="ERPBilling.viewInvoice('${escapeAttr(item.id)}')">Ver</button>`,
+        `<button type="button" class="table-btn table-btn-label table-btn-secondary" title="Compartir" data-erp-click="ERPBillingWorkflows.openShareDialog('${escapeAttr(item.id)}')">Compartir</button>`,
+        `<button type="button" class="table-btn table-btn-label table-btn-secondary" title="Duplicar" data-erp-click="ERPBilling.duplicateDocument('${escapeAttr(item.id)}')">Duplicar</button>`,
+        `<button type="button" class="table-btn table-btn-label table-btn-secondary" title="Historial" data-erp-click="ERPBillingWorkflows.openHistoryDialog('${escapeAttr(item.id)}')">Historial</button>`
       ];
       if (!['accepted', 'converted'].includes(meta.status)) {
-        actions.push(`<button type="button" class="table-btn table-btn-success" data-erp-click="ERPBillingWorkflows.setQuoteStatus('${escapeAttr(item.id)}','accepted')">Aceptar</button>`);
+        actions.push(`<button type="button" class="table-btn table-btn-label table-btn-success" data-erp-click="ERPBillingWorkflows.setQuoteStatus('${escapeAttr(item.id)}','accepted')">Aceptar</button>`);
       }
       if (!['rejected', 'converted'].includes(meta.status)) {
-        actions.push(`<button type="button" class="table-btn table-btn-danger" data-erp-click="ERPBillingWorkflows.setQuoteStatus('${escapeAttr(item.id)}','rejected')">Rechazar</button>`);
+        actions.push(`<button type="button" class="table-btn table-btn-label table-btn-danger" data-erp-click="ERPBillingWorkflows.setQuoteStatus('${escapeAttr(item.id)}','rejected')">Rechazar</button>`);
       }
       return `<tr><td><strong>${escapeHTML(item.invoiceNumber)}</strong><small>${item.docType === 'proforma' ? 'Proforma' : 'Cotización'} · v${Number(item.version || 1)}</small></td>
         <td>${escapeHTML(item.clientName)}</td><td>${escapeHTML(dateLabel(item.validUntil || item.dueDate))}</td>
@@ -647,21 +939,26 @@ window.ERPBillingWorkflows = (function () {
 
   async function setQuoteStatus(id, status) {
     if (!Core.QUOTE_WORKFLOW_STATUSES.includes(status) || ['draft', 'converted'].includes(status)) return;
-    const source = invoiceById(id) || (await collection('invoices').doc(id).get()).data();
-    if (!source || !['quote', 'proforma'].includes(source.docType)) return;
-    if (status === 'accepted' && !isAdmin) {
-      notify('La aceptación manual requiere un administrador; también puede aceptarla el cliente desde su enlace seguro.', 'warning');
-      return;
+    try {
+      const source = invoiceById(id) || (await collection('invoices').doc(id).get()).data();
+      if (!source || !['quote', 'proforma'].includes(source.docType)) return;
+      if (status === 'accepted' && !isAdmin) {
+        notify('La aceptación manual requiere un administrador; también puede aceptarla el cliente desde su enlace seguro.', 'warning');
+        return;
+      }
+      const confirmed = await window.ERPBilling.confirmAction(`¿Marcar ${source.invoiceNumber || 'el documento'} como ${status === 'accepted' ? 'aceptado' : 'rechazado'}?`, {
+        title: 'Actualizar cotización', confirmLabel: 'Actualizar', tone: status === 'rejected' ? 'danger' : ''
+      });
+      if (!confirmed) return;
+      const uid = (user && user.uid) || '';
+      await collection('invoices').doc(id).update({ workflowStatus: status, clientRespondedAt: serverTime(), updatedBy: uid, updatedAt: serverTime() });
+      await recordEvent(id, `quote_${status}`, `Documento marcado como ${status}.`);
+      await window.ERPBilling.reloadData();
+      await load();
+      notify('Estado comercial actualizado.', 'success');
+    } catch (error) {
+      notify(error.message || 'No se pudo actualizar el estado comercial.', 'error');
     }
-    const confirmed = await window.ERPBilling.confirmAction(`¿Marcar ${source.invoiceNumber || 'el documento'} como ${status === 'accepted' ? 'aceptado' : 'rechazado'}?`, {
-      title: 'Actualizar cotización', confirmLabel: 'Actualizar', tone: status === 'rejected' ? 'danger' : ''
-    });
-    if (!confirmed) return;
-    await collection('invoices').doc(id).update({ workflowStatus: status, clientRespondedAt: serverTime(), updatedBy: user.uid, updatedAt: serverTime() });
-    await recordEvent(id, `quote_${status}`, `Documento marcado como ${status}.`);
-    await window.ERPBilling.reloadData();
-    await load();
-    notify('Estado comercial actualizado.', 'success');
   }
 
   function sanitizedPublicQuote(invoice) {
@@ -717,45 +1014,211 @@ window.ERPBillingWorkflows = (function () {
     return { token, url };
   }
 
+  function normalizeWhatsAppPhone(phone) {
+    const digits = String(phone || '').replace(/\D/g, '');
+    if (!digits) return '';
+    if (digits.length === 10 && /^(809|829|849)/.test(digits)) {
+      return '1' + digits;
+    }
+    if (digits.length >= 10) return digits;
+    return '';
+  }
+
+  function resolveShareClientContact(invoice) {
+    const dirClient = clientById(invoice && invoice.clientId) || {};
+    const snap = (invoice && invoice.customerSnapshot) || {};
+    const clean = val => {
+      const str = String(val == null ? '' : val).trim();
+      return (!str || str === 'N/D' || str === 'undefined' || str === 'null') ? '' : str;
+    };
+    return {
+      name: clean(invoice?.clientName) || clean(snap.name) || clean(dirClient.name) || 'Cliente',
+      phone: clean(dirClient.phone) || clean(snap.phone) || clean(invoice?.clientPhone),
+      email: clean(dirClient.email) || clean(snap.email) || clean(invoice?.clientEmail)
+    };
+  }
+
+  function buildInvoiceShareSummary(invoice, contact) {
+    const settings = currentSettings();
+    const issuerSnap = (invoice && invoice.issuerSnapshot) || {};
+    const issuerName = issuerSnap.displayName || issuerSnap.legalName || settings.name || (companyCode === 'CREATICOS' ? 'Creaticos' : 'Futunet');
+    const docType = invoice.docType || 'invoice';
+    const docLabel = docType === 'credit_note'
+      ? 'Nota de Crédito'
+      : (docType === 'debit_note' ? 'Nota de Débito' : 'Factura');
+    const netTotal = Core ? Core.invoiceNetTotal(invoice) : Number(invoice.total || 0);
+    const effectivePaid = Core ? Core.invoiceEffectivePaid(invoice) : Math.max(0, Number(invoice.paidAmount || 0) - Number(invoice.refundedAmount || 0));
+    const balance = Core ? Core.invoiceBalance(invoice) : Math.max(0, netTotal - effectivePaid);
+    const statusMap = {
+      paid: 'Pagada',
+      partial: 'Abono parcial',
+      unpaid: 'A crédito',
+      pending: 'Pendiente',
+      credited: 'Acreditada',
+      issued: 'Emitida'
+    };
+    const statusText = statusMap[invoice.status] || (balance <= 0.009 && docType === 'invoice' ? 'Pagada' : 'Emitida');
+
+    const lines = [
+      `Hola ${contact.name}, te compartimos el detalle de tu ${docLabel} ${invoice.invoiceNumber || ''} emitida por ${issuerName}:`,
+      `Documento: ${docLabel} ${invoice.invoiceNumber || ''}`
+    ];
+    if (invoice.ncf) lines.push(`NCF: ${invoice.ncf}`);
+    if (invoice.modifiedNcf) lines.push(`NCF Modificado: ${invoice.modifiedNcf}`);
+    if (invoice.date) lines.push(`Fecha de emisión: ${dateLabel(invoice.date)}`);
+    if (invoice.dueDate && docType === 'invoice') lines.push(`Fecha de vencimiento: ${dateLabel(invoice.dueDate)}`);
+    lines.push(`Subtotal: ${money(invoice.subtotal || 0)}`);
+    if (Number(invoice.discountAmount || 0) > 0) lines.push(`Descuento: ${money(invoice.discountAmount)}`);
+    lines.push(`ITBIS: ${money(invoice.itbis || 0)}`);
+    lines.push(`Total: ${money(netTotal)}`);
+    if (docType === 'invoice') {
+      lines.push(`Pagado: ${money(effectivePaid)}`);
+      lines.push(`Balance pendiente: ${money(balance)}`);
+      const terms = invoice.paymentTerms || invoice.paymentTerm;
+      if (terms) lines.push(`Condiciones: ${terms}`);
+    }
+    lines.push(`Estado: ${statusText}`);
+    return lines.join('\n');
+  }
+
+  function safeTriggerMailto(mailtoUrl) {
+    try {
+      const doc = domDocument();
+      if (!doc) return;
+      const link = doc.createElement('a');
+      link.href = mailtoUrl;
+      link.className = 'u-hidden';
+      doc.body.appendChild(link);
+      link.click();
+      setTimeout(() => { if (link.parentNode) link.parentNode.removeChild(link); }, 200);
+    } catch (e) {
+      if (typeof window !== 'undefined' && window.location) {
+        window.location.href = mailtoUrl;
+      }
+    }
+  }
+
   async function openShareDialog(id) {
     let invoice = invoiceById(id);
     if (!invoice) {
       const doc = await collection('invoices').doc(id).get();
       invoice = doc.exists ? { id: doc.id, ...doc.data() } : null;
     }
-    if (!invoice || !['quote', 'proforma'].includes(invoice.docType)) {
-      notify('Solo las cotizaciones y proformas pueden solicitar aceptación.', 'warning');
+    if (!invoice) {
+      notify('No se encontró el documento para compartir.', 'warning');
       return;
     }
-    const link = await ensurePublicLink(invoice);
-    await recordEvent(id, 'quote_shared', 'Se preparó un enlace seguro de revisión y aceptación.', { channel: 'link' });
-    const client = clientById(invoice.clientId) || invoice.customerSnapshot || {};
-    const message = `Hola ${invoice.clientName || ''}, puedes revisar y responder la ${invoice.docType === 'proforma' ? 'proforma' : 'cotización'} ${invoice.invoiceNumber}: ${link.url}`;
+    if (invoice.status === 'cancelled') {
+      notify('No se puede compartir un documento anulado.', 'warning');
+      return;
+    }
+
+    const contact = resolveShareClientContact(invoice);
+    const waDigits = normalizeWhatsAppPhone(contact.phone);
+    const isQuoteOrProforma = ['quote', 'proforma'].includes(invoice.docType);
+
+    if (isQuoteOrProforma) {
+      const link = await ensurePublicLink(invoice);
+      try {
+        await recordEvent(id, 'quote_shared', 'Se preparó un enlace seguro de revisión y aceptación.', { channel: 'link' });
+      } catch (e) {
+        console.warn('Unable to record quote_shared event', e);
+      }
+      const message = `Hola ${contact.name}, puedes revisar y responder la ${invoice.docType === 'proforma' ? 'proforma' : 'cotización'} ${invoice.invoiceNumber}: ${link.url}`;
+      const waUrl = waDigits
+        ? `https://wa.me/${waDigits}?text=${encodeURIComponent(message)}`
+        : `https://wa.me/?text=${encodeURIComponent(message)}`;
+      const emailSubject = `${invoice.docType === 'proforma' ? 'Proforma' : 'Cotización'} ${invoice.invoiceNumber}`;
+      const mailtoUrl = `mailto:${encodeURIComponent(contact.email || '')}?subject=${encodeURIComponent(emailSubject)}&body=${encodeURIComponent(message)}`;
+
+      const content = formNode(`<div class="commercial-dialog-grid">
+        <p class="commercial-share-recipient is-wide">Destinatario: <strong>${escapeHTML(contact.name)}</strong> · Tel: ${escapeHTML(contact.phone || 'No registrado')} · Correo: ${escapeHTML(contact.email || 'No registrado')}</p>
+        <div class="form-group is-wide"><label>Enlace protegido por token</label><div class="commercial-share-link" id="commercial-share-url">${escapeHTML(link.url)}</div></div>
+        <button type="button" class="admin-btn admin-btn-secondary" data-share-channel="copy">Copiar enlace</button>
+        <button type="button" class="admin-btn admin-btn-secondary" data-share-channel="whatsapp" data-share-url="${escapeAttr(waUrl)}">Abrir WhatsApp</button>
+        <button type="button" class="admin-btn admin-btn-secondary" data-share-channel="email" data-share-url="${escapeAttr(mailtoUrl)}">Preparar correo</button>
+        <button type="button" class="admin-btn admin-btn-secondary" data-share-channel="pdf">Abrir para PDF</button>
+        <p class="form-help is-wide">El enlace contiene únicamente la cotización, oculta la identificación completa y registra la respuesta del cliente. No se envía nada sin tu acción.</p>
+      </div>`);
+      const dialog = openDialog(`Compartir ${invoice.invoiceNumber}`, content);
+      content.querySelectorAll('[data-share-channel]').forEach(button => button.addEventListener('click', async () => {
+        const channel = button.dataset.shareChannel;
+        if (channel === 'copy') {
+          const ok = await safeCopyText(link.url);
+          notify(ok ? 'Enlace copiado.' : 'No se pudo copiar automáticamente al portapapeles.', ok ? 'success' : 'warning');
+        } else if (channel === 'whatsapp') {
+          safeOpenWhatsApp(waUrl);
+        } else if (channel === 'email') {
+          if (!contact.email) {
+            notify('El cliente no tiene correo registrado; completa el destinatario en tu aplicación de correo.', 'info');
+          }
+          safeTriggerMailto(mailtoUrl);
+        } else if (channel === 'pdf') {
+          dialog.close();
+          await window.ERPBilling.viewInvoice(invoice.id, { invoice });
+          notify('Usa “Descargar PDF” para adjuntarlo al mensaje.', 'info');
+        }
+        if (channel !== 'pdf') {
+          try {
+            await recordEvent(invoice.id, 'delivery_prepared', `Comunicación preparada por ${channel}.`, {
+              channel,
+              recipient: channel === 'email' ? contact.email : (channel === 'whatsapp' ? contact.phone : (contact.email || contact.phone || ''))
+            });
+          } catch (e) {
+            console.warn('Unable to record delivery_prepared event', e);
+          }
+        }
+      }));
+      return;
+    }
+
+    const summaryText = buildInvoiceShareSummary(invoice, contact);
+    const docLabel = invoice.docType === 'credit_note'
+      ? 'Nota de Crédito'
+      : (invoice.docType === 'debit_note' ? 'Nota de Débito' : 'Factura');
+    const waUrl = waDigits
+      ? `https://wa.me/${waDigits}?text=${encodeURIComponent(summaryText)}`
+      : `https://wa.me/?text=${encodeURIComponent(summaryText)}`;
+    const emailSubject = `${docLabel} ${invoice.invoiceNumber || ''}`.trim();
+    const mailtoUrl = `mailto:${encodeURIComponent(contact.email || '')}?subject=${encodeURIComponent(emailSubject)}&body=${encodeURIComponent(summaryText)}`;
+
     const content = formNode(`<div class="commercial-dialog-grid">
-      <div class="form-group is-wide"><label>Enlace protegido por token</label><div class="commercial-share-link" id="commercial-share-url">${escapeHTML(link.url)}</div></div>
-      <button type="button" class="admin-btn admin-btn-secondary" data-share-channel="copy">Copiar enlace</button>
-      <button type="button" class="admin-btn admin-btn-secondary" data-share-channel="whatsapp">Abrir WhatsApp</button>
-      <button type="button" class="admin-btn admin-btn-secondary" data-share-channel="email">Preparar correo</button>
-      <button type="button" class="admin-btn admin-btn-secondary" data-share-channel="pdf">Abrir para PDF</button>
-      <p class="form-help is-wide">El enlace contiene únicamente la cotización, oculta la identificación completa y registra la respuesta del cliente. No se envía nada sin tu acción.</p>
+      <p class="commercial-share-recipient is-wide">Destinatario: <strong>${escapeHTML(contact.name)}</strong> · Tel: ${escapeHTML(contact.phone || 'No registrado')} · Correo: ${escapeHTML(contact.email || 'No registrado')}</p>
+      <div class="form-group is-wide"><label>Resumen del documento</label><div class="commercial-share-link" id="commercial-share-summary">${escapeHTML(summaryText)}</div></div>
+      <button type="button" class="admin-btn admin-btn-secondary" data-share-channel="copy">Copiar resumen</button>
+      <button type="button" class="admin-btn admin-btn-secondary" data-share-channel="whatsapp" data-share-url="${escapeAttr(waUrl)}">Enviar por WhatsApp</button>
+      <button type="button" class="admin-btn admin-btn-secondary" data-share-channel="email" data-share-url="${escapeAttr(mailtoUrl)}">Preparar correo</button>
+      <button type="button" class="admin-btn admin-btn-secondary" data-share-channel="pdf">Descargar PDF</button>
+      <p class="form-help is-wide">Prepara el envío del comprobante al cliente sin publicar enlaces externos. No se envía nada sin tu acción.</p>
     </div>`);
-    const dialog = openDialog(`Compartir ${invoice.invoiceNumber}`, content);
+    const dialog = openDialog(`Compartir ${invoice.invoiceNumber || docLabel}`, content);
     content.querySelectorAll('[data-share-channel]').forEach(button => button.addEventListener('click', async () => {
       const channel = button.dataset.shareChannel;
       if (channel === 'copy') {
-        const ok = await safeCopyText(link.url);
-        notify(ok ? 'Enlace copiado.' : 'No se pudo copiar automáticamente al portapapeles.', ok ? 'success' : 'warning');
+        const ok = await safeCopyText(summaryText);
+        notify(ok ? 'Resumen copiado.' : 'No se pudo copiar automáticamente al portapapeles.', ok ? 'success' : 'warning');
       } else if (channel === 'whatsapp') {
-        const waUrl = `https://wa.me/?text=${encodeURIComponent(message)}`;
         safeOpenWhatsApp(waUrl);
       } else if (channel === 'email') {
-        window.location.href = `mailto:${encodeURIComponent(client.email || '')}?subject=${encodeURIComponent(`${invoice.docType === 'proforma' ? 'Proforma' : 'Cotización'} ${invoice.invoiceNumber}`)}&body=${encodeURIComponent(message)}`;
+        if (!contact.email) {
+          notify('El cliente no tiene correo registrado; completa el destinatario en tu aplicación de correo.', 'info');
+        }
+        safeTriggerMailto(mailtoUrl);
       } else if (channel === 'pdf') {
         dialog.close();
-        await window.ERPBilling.viewInvoice(invoice.id);
-        notify('Usa “Descargar PDF” para adjuntarlo al mensaje.', 'info');
+        const viewed = await window.ERPBilling.viewInvoice(invoice.id, { invoice });
+        if (viewed !== false && typeof window.ERPBilling.downloadInvoicePDF === 'function') {
+          await window.ERPBilling.downloadInvoicePDF();
+        }
       }
-      if (channel !== 'pdf') await recordEvent(invoice.id, 'delivery_prepared', `Comunicación preparada por ${channel}.`, { channel, recipient: client.email || client.phone || '' });
+      try {
+        await recordEvent(invoice.id, 'delivery_prepared', `Comunicación preparada por ${channel}.`, {
+          channel,
+          recipient: channel === 'email' ? contact.email : (channel === 'whatsapp' ? contact.phone : (contact.email || contact.phone || ''))
+        });
+      } catch (e) {
+        console.warn('Unable to record delivery_prepared event', e);
+      }
     }));
   }
 
@@ -773,7 +1236,8 @@ window.ERPBillingWorkflows = (function () {
       body.innerHTML = approvals.map(item => `<tr><td>${escapeHTML(timeLabel(item.requestedAt))}</td><td>${escapeHTML(item.requestedByEmail)}</td><td>${escapeHTML(item.clientName)}</td>
         <td>${escapeHTML((item.reasons || []).join(' · '))}</td><td>${escapeHTML(money(item.total))}</td>
         <td><span class="admin-badge commercial-status is-${item.status === 'approved' ? 'green' : (item.status === 'rejected' ? 'red' : 'orange')}">${escapeHTML(item.status === 'approved' ? 'Aprobada' : (item.status === 'rejected' ? 'Rechazada' : 'Pendiente'))}</span></td>
-        <td>${item.status === 'pending' ? `<div class="table-actions"><button type="button" class="table-btn table-btn-success" data-erp-click="ERPBillingWorkflows.reviewApproval('${escapeAttr(item.id)}','approved')">Aprobar</button><button type="button" class="table-btn table-btn-danger" data-erp-click="ERPBillingWorkflows.reviewApproval('${escapeAttr(item.id)}','rejected')">Rechazar</button></div>` : escapeHTML(item.reviewReason || '—')}</td></tr>`).join('');
+        <td>${item.status === 'pending' ? `<div class="table-actions"><button type="button" class="table-btn table-btn-label table-btn-success" data-erp-click="ERPBillingWorkflows.reviewApproval('${escapeAttr(item.id)}','approved')">Aprobar</button><button type="button" class="table-btn table-btn-label table-btn-danger" data-erp-click="ERPBillingWorkflows.reviewApproval('${escapeAttr(item.id)}','rejected')">Rechazar</button></div>` : escapeHTML(item.reviewReason || '—')}</td></tr>`).join('');
+      refreshIcons();
     } catch (error) {
       if (body) {
         body.innerHTML = `<tr><td colspan="7" class="erp-empty-state is-error">${escapeHTML(error.message)}</td></tr>`;
@@ -788,10 +1252,15 @@ window.ERPBillingWorkflows = (function () {
       confirmLabel: status === 'approved' ? 'Aprobar' : 'Rechazar', tone: status === 'rejected' ? 'danger' : ''
     });
     if (reason === null) return;
-    await collection('approval_requests').doc(id).update({ status, reviewReason: reason, reviewedBy: user.uid, reviewedAt: serverTime(), updatedAt: serverTime() });
-    await recordEvent(id, `approval_${status}`, reason);
-    await loadApprovals();
-    notify(status === 'approved' ? 'Excepción aprobada.' : 'Excepción rechazada.', 'success');
+    try {
+      const uid = (user && user.uid) || '';
+      await collection('approval_requests').doc(id).update({ status, reviewReason: reason, reviewedBy: uid, reviewedAt: serverTime(), updatedAt: serverTime() });
+      await recordEvent(id, `approval_${status}`, reason);
+      await loadApprovals();
+      notify(status === 'approved' ? 'Excepción aprobada.' : 'Excepción rechazada.', 'success');
+    } catch (error) {
+      notify(error.message || 'No se pudo registrar la revisión.', 'error');
+    }
   }
 
   function outstandingInvoices() {
@@ -801,7 +1270,7 @@ window.ERPBillingWorkflows = (function () {
   function openReminderDialog(invoiceId = '') {
     const rows = outstandingInvoices();
     if (!rows.length) { notify('No hay facturas pendientes para programar.', 'info'); return; }
-    const options = rows.map(item => `<option value="${escapeAttr(item.id)}" ${item.id === invoiceId ? 'selected' : ''}>${escapeHTML(item.invoiceNumber)} · ${escapeHTML(item.clientName)} · ${escapeHTML(money(Number(item.total || 0) - Number(item.paidAmount || 0)))}</option>`).join('');
+    const options = rows.map(item => `<option value="${escapeAttr(item.id)}" ${item.id === invoiceId ? 'selected' : ''}>${escapeHTML(item.invoiceNumber)} · ${escapeHTML(item.clientName)} · ${escapeHTML(money(Core.invoiceBalance(item)))}</option>`).join('');
     const defaultDate = new Date();
     defaultDate.setDate(defaultDate.getDate() + Number(currentSettings().collectionReminderDays || 3));
     const content = formNode(`<form id="commercial-reminder-form" class="commercial-dialog-grid">
@@ -850,8 +1319,9 @@ window.ERPBillingWorkflows = (function () {
       if (!reminders.length) { list.innerHTML = '<div class="erp-empty-state">No hay recordatorios programados.</div>'; return; }
       list.innerHTML = reminders.slice(0, 100).map(item => `<article class="commercial-list-item"><div><strong>${escapeHTML(item.clientName)} · ${escapeHTML(item.invoiceNumber)}</strong><small>${escapeHTML(dateLabel(item.scheduledFor))} · ${escapeHTML(item.channel)} · ${escapeHTML(item.note || 'Sin nota')}</small></div><div class="commercial-list-actions">
         <span class="admin-badge commercial-status is-${item.status === 'completed' ? 'green' : (item.status === 'prepared' ? 'blue' : 'orange')}">${escapeHTML(item.status === 'completed' ? 'Completado' : (item.status === 'prepared' ? 'Preparado' : 'Programado'))}</span>
-        ${item.status !== 'completed' ? `<button type="button" class="table-btn table-btn-primary" data-erp-click="ERPBillingWorkflows.prepareReminder('${escapeAttr(item.id)}')">Preparar</button><button type="button" class="table-btn table-btn-success" data-erp-click="ERPBillingWorkflows.completeReminder('${escapeAttr(item.id)}')">Completar</button>` : ''}
+        ${item.status !== 'completed' ? `<button type="button" class="table-btn table-btn-label table-btn-primary" data-erp-click="ERPBillingWorkflows.prepareReminder('${escapeAttr(item.id)}')">Preparar</button><button type="button" class="table-btn table-btn-label table-btn-success" data-erp-click="ERPBillingWorkflows.completeReminder('${escapeAttr(item.id)}')">Completar</button>` : ''}
       </div></article>`).join('');
+      refreshIcons();
     } catch (error) { list.innerHTML = `<div class="erp-empty-state is-error">${escapeHTML(error.message)}</div>`; }
   }
 
@@ -859,33 +1329,43 @@ window.ERPBillingWorkflows = (function () {
     const reminder = reminders.find(item => item.id === id);
     const invoice = reminder && invoiceById(reminder.invoiceId);
     if (!reminder || !invoice) return;
-    const client = clientById(invoice.clientId) || invoice.customerSnapshot || {};
-    const balance = Core.invoiceBalance(invoice);
-    const message = `Hola ${invoice.clientName}, te recordamos que la factura ${invoice.invoiceNumber} presenta un balance de ${money(balance)} con vencimiento ${dateLabel(invoice.dueDate)}. Quedamos atentos para ayudarte.`;
-    if (reminder.channel === 'whatsapp') {
-      const waUrl = `https://wa.me/?text=${encodeURIComponent(message)}`;
-      safeOpenWhatsApp(waUrl);
+    try {
+      const client = clientById(invoice.clientId) || invoice.customerSnapshot || {};
+      const balance = Core.invoiceBalance(invoice);
+      const message = `Hola ${invoice.clientName}, te recordamos que la factura ${invoice.invoiceNumber} presenta un balance de ${money(balance)} con vencimiento ${dateLabel(invoice.dueDate)}. Quedamos atentos para ayudarte.`;
+      if (reminder.channel === 'whatsapp') {
+        const waUrl = `https://wa.me/?text=${encodeURIComponent(message)}`;
+        safeOpenWhatsApp(waUrl);
+      }
+      if (reminder.channel === 'email') window.location.href = `mailto:${encodeURIComponent(client.email || '')}?subject=${encodeURIComponent(`Recordatorio ${invoice.invoiceNumber}`)}&body=${encodeURIComponent(message)}`;
+      if (reminder.channel === 'phone') await safeCopyText(message);
+      const uid = (user && user.uid) || '';
+      await collection('collection_reminders').doc(id).update({ status: 'prepared', preparedAt: serverTime(), preparedBy: uid, updatedAt: serverTime() });
+      await recordEvent(invoice.id, 'collection_message_prepared', `Recordatorio preparado por ${reminder.channel}.`, { channel: reminder.channel });
+      await loadReminders();
+      notify('Comunicación preparada. Márcala como completada después de contactar al cliente.', 'success');
+    } catch (error) {
+      notify(error.message || 'No se pudo preparar el recordatorio.', 'error');
     }
-    if (reminder.channel === 'email') window.location.href = `mailto:${encodeURIComponent(client.email || '')}?subject=${encodeURIComponent(`Recordatorio ${invoice.invoiceNumber}`)}&body=${encodeURIComponent(message)}`;
-    if (reminder.channel === 'phone') await safeCopyText(message);
-    await collection('collection_reminders').doc(id).update({ status: 'prepared', preparedAt: serverTime(), preparedBy: user.uid, updatedAt: serverTime() });
-    await recordEvent(invoice.id, 'collection_message_prepared', `Recordatorio preparado por ${reminder.channel}.`, { channel: reminder.channel });
-    await loadReminders();
-    notify('Comunicación preparada. Márcala como completada después de contactar al cliente.', 'success');
   }
 
   async function completeReminder(id) {
     const reminder = reminders.find(item => item.id === id);
     if (!reminder) return;
-    await collection('collection_reminders').doc(id).update({ status: 'completed', completedAt: serverTime(), completedBy: user.uid, updatedAt: serverTime() });
-    await recordEvent(reminder.invoiceId, 'collection_reminder_completed', 'Seguimiento de cobro completado.');
-    await loadReminders();
+    try {
+      const uid = (user && user.uid) || '';
+      await collection('collection_reminders').doc(id).update({ status: 'completed', completedAt: serverTime(), completedBy: uid, updatedAt: serverTime() });
+      await recordEvent(reminder.invoiceId, 'collection_reminder_completed', 'Seguimiento de cobro completado.');
+      await loadReminders();
+    } catch (error) {
+      notify(error.message || 'No se pudo completar el recordatorio.', 'error');
+    }
   }
 
   function openStatementDialog() {
     const clients = currentClients().filter(client => currentInvoices().some(invoice => invoice.clientId === client.id));
     if (!clients.length) { notify('No hay clientes con documentos para generar un estado de cuenta.', 'info'); return; }
-    const options = clients.sort((a, b) => String(a.name).localeCompare(String(b.name))).map(client => `<option value="${escapeAttr(client.id)}">${escapeHTML(client.name)} · ${escapeHTML(client.rnc || 'Sin identificación')}</option>`).join('');
+    const options = clients.sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''))).map(client => `<option value="${escapeAttr(client.id)}">${escapeHTML(client.name || '')} · ${escapeHTML(client.rnc || 'Sin identificación')}</option>`).join('');
     const content = formNode(`<form class="commercial-dialog-grid"><div class="form-group is-wide"><label for="statement-client">Cliente</label><select id="statement-client" class="form-input" required>${options}</select></div><div class="erp-form-actions is-wide"><button type="submit" class="admin-btn admin-btn-primary">Descargar estado de cuenta PDF</button></div></form>`);
     const dialog = openDialog('Generar estado de cuenta', content);
     content.querySelector('form')?.addEventListener('submit', async event => {
@@ -909,7 +1389,10 @@ window.ERPBillingWorkflows = (function () {
     const payments = currentPayments().filter(item => invoices.some(invoice => invoice.id === item.invoiceId));
     const rows = invoices.map(invoice => {
       const paid = payments.filter(payment => payment.invoiceId === invoice.id).reduce((sum, payment) => sum + Number(payment.amount || 0), 0);
-      return { ...invoice, paid: Math.max(Number(invoice.paidAmount || 0), paid), balance: Core.invoiceBalance(invoice) };
+      const netTotal = Core.invoiceNetTotal(invoice);
+      const grossPaid = Math.max(Number(invoice.paidAmount || 0), paid);
+      const netPaid = Math.max(0, Core.roundMoney(grossPaid - Number(invoice.refundedAmount || 0)));
+      return { ...invoice, netTotal, paid: netPaid, balance: Core.invoiceBalance(invoice) };
     });
     const balance = rows.reduce((sum, item) => sum + item.balance, 0);
     const doc = domDocument();
@@ -917,11 +1400,12 @@ window.ERPBillingWorkflows = (function () {
     const element = doc.createElement('div');
     element.className = 'statement-print';
     element.innerHTML = `<h1>Estado de cuenta</h1><p><strong>${escapeHTML(currentSettings().name || companyCode)}</strong></p><p>Cliente: ${escapeHTML(client.name)} · ${escapeHTML(client.rnc || '')}</p><p>Generado: ${escapeHTML(new Date().toLocaleString('es-DO'))}</p>
-      <table><thead><tr><th>Documento</th><th>Emisión</th><th>Vencimiento</th><th>Total</th><th>Abonado</th><th>Balance</th><th>Estado</th></tr></thead><tbody>${rows.map(item => `<tr><td>${escapeHTML(item.invoiceNumber)}</td><td>${escapeHTML(dateLabel(item.date))}</td><td>${escapeHTML(dateLabel(item.dueDate))}</td><td>${escapeHTML(money(item.total))}</td><td>${escapeHTML(money(item.paid))}</td><td>${escapeHTML(money(item.balance))}</td><td>${item.balance <= .009 ? 'Saldada' : (Core.isOverdue(item.dueDate, item.balance) ? 'Vencida' : 'Pendiente')}</td></tr>`).join('')}</tbody></table>
+      <table><thead><tr><th>Documento</th><th>Emisión</th><th>Vencimiento</th><th>Total</th><th>Abonado</th><th>Balance</th><th>Estado</th></tr></thead><tbody>${rows.map(item => `<tr><td>${escapeHTML(item.invoiceNumber)}</td><td>${escapeHTML(dateLabel(item.date))}</td><td>${escapeHTML(dateLabel(item.dueDate))}</td><td>${escapeHTML(money(item.netTotal))}</td><td>${escapeHTML(money(item.paid))}</td><td>${escapeHTML(money(item.balance))}</td><td>${item.balance <= .009 ? 'Saldada' : (Core.isOverdue(item.dueDate, item.balance) ? 'Vencida' : 'Pendiente')}</td></tr>`).join('')}</tbody></table>
       ${payments.length ? `<h2 style="font-size:14px;margin:18px 0 0;">Historial de abonos</h2><table><thead><tr><th>Fecha</th><th>Documento</th><th>Método</th><th>Referencia</th><th>Monto</th></tr></thead><tbody>${payments.sort((a, b) => (asDate(a.timestamp)?.getTime() || 0) - (asDate(b.timestamp)?.getTime() || 0)).map(payment => { const invoice = rows.find(item => item.id === payment.invoiceId); return `<tr><td>${escapeHTML(timeLabel(payment.timestamp))}</td><td>${escapeHTML(invoice ? invoice.invoiceNumber : payment.invoiceId)}</td><td>${escapeHTML(payment.method || '')}</td><td>${escapeHTML(payment.notes || '')}</td><td>${escapeHTML(money(payment.amount))}</td></tr>`; }).join('')}</tbody></table>` : ''}
       <p class="statement-total"><strong>Balance pendiente: ${escapeHTML(money(balance))}</strong></p>`;
     doc.body.appendChild(element);
     try {
+      if (typeof html2pdf !== 'function') throw new Error('El generador PDF no está disponible.');
       await html2pdf().set({ margin: 10, filename: `Estado_de_cuenta_${String(client.name || 'cliente').replace(/[^a-z0-9]+/gi, '_')}.pdf`, html2canvas: { scale: 2, useCORS: true }, jsPDF: { unit: 'mm', format: 'letter', orientation: 'portrait' } }).from(element).save();
       await recordEvent(clientId, 'statement_downloaded', `Estado de cuenta generado para ${client.name}.`);
     } finally { element.remove(); }
@@ -979,11 +1463,12 @@ window.ERPBillingWorkflows = (function () {
         const due = item.active && item.frequency !== 'none' && item.nextRunDate && item.nextRunDate <= today;
         return `<article class="commercial-list-item"><div><strong>${escapeHTML(item.name)}</strong><small>${escapeHTML(item.frequency === 'none' ? 'Uso manual' : `${item.frequency} · próxima ${dateLabel(item.nextRunDate)}`)}${due ? ' · lista para generar' : ''}</small></div><div class="commercial-list-actions">
           ${due ? '<span class="admin-badge commercial-status is-orange">Pendiente</span>' : ''}
-          <button type="button" class="table-btn table-btn-primary" data-erp-click="ERPBillingWorkflows.loadTemplate('${escapeAttr(item.id)}')">Usar</button>
-          ${item.frequency !== 'none' ? `<button type="button" class="table-btn table-btn-success" data-erp-click="ERPBillingWorkflows.generateRecurringDraft('${escapeAttr(item.id)}')">Generar ciclo</button>` : ''}
-          ${(isAdmin || item.createdBy === user.uid) ? `<button type="button" class="table-btn table-btn-danger" data-erp-click="ERPBillingWorkflows.deleteTemplate('${escapeAttr(item.id)}')">Eliminar</button>` : ''}
+          <button type="button" class="table-btn table-btn-label table-btn-primary" data-erp-click="ERPBillingWorkflows.loadTemplate('${escapeAttr(item.id)}')">Usar</button>
+          ${item.frequency !== 'none' ? `<button type="button" class="table-btn table-btn-label table-btn-success" data-erp-click="ERPBillingWorkflows.generateRecurringDraft('${escapeAttr(item.id)}')">Generar ciclo</button>` : ''}
+          ${(isAdmin || item.createdBy === user.uid) ? `<button type="button" class="table-btn table-btn-label table-btn-danger" data-erp-click="ERPBillingWorkflows.deleteTemplate('${escapeAttr(item.id)}')">Eliminar</button>` : ''}
         </div></article>`;
       }).join('');
+      refreshIcons();
     } catch (error) { list.innerHTML = `<div class="erp-empty-state is-error">${escapeHTML(error.message)}</div>`; }
   }
 
@@ -997,20 +1482,28 @@ window.ERPBillingWorkflows = (function () {
   async function generateRecurringDraft(id) {
     const template = templates.find(item => item.id === id);
     if (!template) return;
-    loadTemplate(id);
-    const nextRunDate = Core.nextRecurringDate(template.nextRunDate || localDate(), template.frequency);
-    await collection('billing_templates').doc(id).update({ lastGeneratedDate: localDate(), nextRunDate, updatedAt: serverTime() });
-    await saveDraftNow({ silent: true });
-    await recordEvent('', 'recurring_draft_generated', `Borrador recurrente generado desde ${template.name}.`, { templateId: id, nextRunDate });
-    await loadTemplates();
+    try {
+      loadTemplate(id);
+      const nextRunDate = Core.nextRecurringDate(template.nextRunDate || localDate(), template.frequency);
+      await collection('billing_templates').doc(id).update({ lastGeneratedDate: localDate(), nextRunDate, updatedAt: serverTime() });
+      await saveDraftNow({ silent: true });
+      await recordEvent('', 'recurring_draft_generated', `Borrador recurrente generado desde ${template.name}.`, { templateId: id, nextRunDate });
+      await loadTemplates();
+    } catch (error) {
+      notify(error.message || 'No se pudo generar el ciclo recurrente.', 'error');
+    }
   }
 
   async function deleteTemplate(id) {
     const template = templates.find(item => item.id === id);
     if (!template) return;
     if (!await window.ERPBilling.confirmAction(`¿Eliminar la plantilla “${template.name}”?`, { title: 'Eliminar plantilla', confirmLabel: 'Eliminar', tone: 'danger' })) return;
-    await collection('billing_templates').doc(id).delete();
-    await loadTemplates();
+    try {
+      await collection('billing_templates').doc(id).delete();
+      await loadTemplates();
+    } catch (error) {
+      notify(error.message || 'No se pudo eliminar la plantilla.', 'error');
+    }
   }
 
   function refreshKpis() {
@@ -1052,12 +1545,20 @@ window.ERPBillingWorkflows = (function () {
     const doc = domDocument();
     const list = doc?.getElementById('commercial-stock-suggestions');
     if (!list) return;
-    const products = [...(billing().products || []), ...(billing().futunetProducts || [])];
+    const snap = billing();
+    const products = companyCode === 'CREATICOS'
+      ? (Array.isArray(snap.creaticosProducts) && snap.creaticosProducts.length
+          ? snap.creaticosProducts
+          : (snap.products || []).filter(item => item && item._isCreaticos !== false))
+      : (Array.isArray(snap.futunetProducts) && snap.futunetProducts.length
+          ? snap.futunetProducts
+          : (snap.products || []).filter(item => item && !item._isCreaticos));
     const unique = new Map();
     products.forEach(item => unique.set(`${item._isCreaticos ? 'c' : 'f'}_${item.id}`, item));
     const low = Array.from(unique.values()).filter(item => item.isActive !== false && item.stock != null && Number(item.stock) <= Number(item.reorderPoint == null ? 5 : item.reorderPoint)).sort((a, b) => Number(a.stock) - Number(b.stock));
     if (!low.length) { list.innerHTML = '<div class="erp-empty-state">No hay productos bajo el punto de reposición.</div>'; return; }
-    list.innerHTML = low.slice(0, 100).map(item => `<article class="commercial-list-item"><div><strong>${escapeHTML(item.name || item.title || item.id)}</strong><small>Stock ${Number(item.stock || 0)} · punto de reposición ${Number(item.reorderPoint == null ? 5 : item.reorderPoint)}</small></div><button type="button" class="table-btn table-btn-primary" data-erp-click="ERPBillingWorkflows.recordStockReview('${escapeAttr(item.id)}')">Revisado</button></article>`).join('');
+    list.innerHTML = low.slice(0, 100).map(item => `<article class="commercial-list-item"><div><strong>${escapeHTML(item.name || item.title || item.id)}</strong><small>Stock ${Number(item.stock || 0)} · punto de reposición ${Number(item.reorderPoint == null ? 5 : item.reorderPoint)}</small></div><button type="button" class="table-btn table-btn-label table-btn-primary" data-erp-click="ERPBillingWorkflows.recordStockReview('${escapeAttr(item.id)}')">Revisado</button></article>`).join('');
+    refreshIcons();
   }
 
   async function recordStockReview(productId) {
@@ -1067,12 +1568,15 @@ window.ERPBillingWorkflows = (function () {
 
   async function openHistoryDialog(documentId) {
     const content = formNode('<div class="commercial-list"><div class="erp-empty-state">Cargando historial…</div></div>');
+    if (!content) return;
     openDialog('Historial inmutable del documento', content);
     try {
       const snapshot = await collection('document_events').where('documentId', '==', documentId).limit(250).get();
       const events = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })).sort((a, b) => (asDate(b.timestamp)?.getTime() || 0) - (asDate(a.timestamp)?.getTime() || 0));
       const list = content.querySelector('.commercial-list');
-      list.innerHTML = events.length ? events.map(item => `<article class="commercial-list-item"><div><strong>${escapeHTML(item.summary || item.action)}</strong><small>${escapeHTML(timeLabel(item.timestamp))} · ${escapeHTML(item.userEmail || item.userId)} · ${escapeHTML(item.action)}</small></div></article>`).join('') : '<div class="erp-empty-state">No hay eventos registrados para este documento.</div>';
+      if (list) {
+        list.innerHTML = events.length ? events.map(item => `<article class="commercial-list-item"><div><strong>${escapeHTML(item.summary || item.action)}</strong><small>${escapeHTML(timeLabel(item.timestamp))} · ${escapeHTML(item.userEmail || item.userId)} · ${escapeHTML(item.action)}</small></div></article>`).join('') : '<div class="erp-empty-state">No hay eventos registrados para este documento.</div>';
+      }
     } catch (error) {
       const errList = content.querySelector('.commercial-list');
       if (errList) {
@@ -1142,23 +1646,28 @@ window.ERPBillingWorkflows = (function () {
       }
       windowListenersAttached = true;
     }
+    parkedDrafts = [];
     await loadLatestDraft();
+    await loadParkedDrafts();
     refreshKpis();
   }
 
   return {
     init, load, refreshKpis, updateFormCommercialMetrics, authorizeDocument,
     saveDraftNow, restoreLatestDraft, discardLatestDraft,
+    parkCurrentDraft, resumeParkedDraft, discardParkedDraft, loadParkedDrafts,
+    getParkedDrafts: () => parkedDrafts.slice(),
     openShareDialog, setQuoteStatus, reviewApproval,
     openHistoryDialog,
     openReminderDialog, prepareReminder, completeReminder,
-    openStatementDialog, openTemplateDialog, loadTemplate, deleteTemplate, generateRecurringDraft,
+    openStatementDialog, downloadStatement, openTemplateDialog, loadTemplate, deleteTemplate, generateRecurringDraft,
     recordStockReview,
     documentSnapshotFromForm,
     flushDraftNow,
     clearActiveDraft: clearLatestDraft,
     clearLatestDraft,
     checkDraftBanner,
-    scheduleDraftSave
+    scheduleDraftSave,
+    openDialog
   };
 })();

@@ -19,14 +19,20 @@
       'saveProduct', 'handleModalSourceChange', 'saveSettings', 'closeModal',
       'registerPayment', 'saveFiscalAdjustment', 'handleFiscalAdjustmentTypeChange',
       'handleFiscalAdjustmentResolutionChange', 'triggerSimulatedScan', 'simulateNfcCardTap',
-      'openCashSession', 'closeCashSession', 'calculateCashDifference',
-      'confirmPosCashPayment', 'calculatePosCashChange', 'submitGeneralAbono',
+      'openCashSession', 'closeCashSession', 'calculateCashDifference', 'printZReport', 'exportZReportCsv',
+      'confirmPosCashPayment', 'calculatePosCashChange', 'setPosCashAmount', 'submitGeneralAbono',
       'viewInvoice', 'printInvoiceDirectly', 'duplicateDocument', 'editQuote',
       'convertQuoteFromList', 'openRegisterPaymentFromList', 'openFiscalAdjustment',
       'cancelInvoice', 'searchRowProductAutocomplete', 'handleRowPriceQtyChange',
-      'handleRowTaxChange', 'deleteInvoiceFormItemRow', 'viewClientProfile',
-      'openEditClientForm', 'deleteClient', 'openEditProductForm', 'deleteProduct',
-      'changePosCartItemQty', 'removePosCartItem'
+      'handleRowTaxChange', 'handleRowTaxRateChange', 'deleteInvoiceFormItemRow', 'viewClientProfile',
+      'openNewClientForm', 'openEditClientForm', 'deleteClient', 'applyClientFilters',
+      'openNewProductForm', 'openEditProductForm', 'deleteProduct', 'applyProductFilters',
+      'openNewInvoiceForClient', 'shareCurrentInvoice',
+      'changePosCartItemQty', 'removePosCartItem',
+      'setInvoiceStatusFilter', 'resetInvoiceFilters', 'handlePaymentTermsChange',
+      'handleInvoiceDateChange', 'editCurrentInvoice', 'duplicateCurrentInvoice',
+      'openCurrentFiscalAdjustment', 'cancelCurrentInvoice', 'openCurrentInvoiceHistory',
+      'viewCurrentInvoiceClient', 'startNewPosSale', 'switchSettingsTab'
     ]),
     ERPExtensions: new Set([
       'openPanel', 'loadAlerts', 'loadReceivables', 'export606', 'savePurchase',
@@ -34,6 +40,7 @@
     ]),
     ERPBillingWorkflows: new Set([
       'load', 'restoreLatestDraft', 'discardLatestDraft', 'saveDraftNow',
+      'parkCurrentDraft', 'resumeParkedDraft', 'discardParkedDraft', 'loadParkedDrafts',
       'openTemplateDialog', 'openStatementDialog', 'openReminderDialog',
       'openShareDialog', 'setQuoteStatus', 'reviewApproval', 'prepareReminder',
       'completeReminder', 'loadTemplate', 'deleteTemplate', 'generateRecurringDraft',
@@ -81,7 +88,7 @@
     if (/^-?\d+(?:\.\d+)?$/.test(token)) return Number(token);
     const elementValue = token.match(/^document\.getElementById\(['"]([^'"]+)['"]\)\.value$/);
     if (elementValue) return document.getElementById(elementValue[1])?.value || '';
-    if ((token.startsWith("'") && token.endsWith("'")) || (token.startsWith('"') && token.endsWith('"'))) {
+    if ((token.length >= 2) && ((token.startsWith("'") && token.endsWith("'")) || (token.startsWith('"') && token.endsWith('"')))) {
       return token.slice(1, -1).replace(/\\(['"\\])/g, '$1');
     }
     throw new Error(`Argumento de evento no permitido: ${token}`);
@@ -103,10 +110,9 @@
   }
 
   function handle(type, event) {
+    if (!event || !event.target || typeof event.target.closest !== 'function') return;
     const attribute = `data-erp-${type}`;
-    const element = type === 'submit'
-      ? event.target.closest(`[${attribute}]`)
-      : event.target.closest(`[${attribute}]`);
+    const element = event.target.closest(`[${attribute}]`);
     if (!element) return;
     if (type === 'click' || type === 'submit') event.preventDefault();
     try {

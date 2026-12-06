@@ -270,3 +270,54 @@ test('totales POS redondean por línea igual que la factura guardada', () => {
   const items = [1, 2, 3].map(() => ({ price: 10.02, qty: 1, discount: 0, taxMode: 'rate', taxRate: 18 }));
   assert.equal(core.calculateInvoiceTotals(items, 0).total, 35.46);
 });
+
+test('isOverdue soporta Date, Timestamp, y saldos redondeados a cero', () => {
+  const noon = new Date(2026, 5, 29, 12, 0, 0);
+  assert.equal(core.isOverdue(new Date(2026, 5, 28, 12, 0, 0), 100, noon), true);
+  assert.equal(core.isOverdue({ toDate: () => new Date(2026, 5, 29, 8, 0, 0) }, 100, noon), false);
+  assert.equal(core.isOverdue('2026-06-28', 0.004, noon), false);
+  assert.equal(core.isOverdue(null, 100, noon), false);
+});
+
+test('paymentBucketsFor607 soporta cash/card y evita centavos residuales en crédito cuando está saldada', () => {
+  const invoice = { id: 'inv-2', total: 100 };
+  const buckets = core.paymentBucketsFor607(invoice, [
+    { invoiceId: 'inv-2', method: 'cash', amount: 40 },
+    { invoiceId: 'inv-2', method: 'card', amount: 59.996 }
+  ]);
+  assert.equal(buckets.cash, 40);
+  assert.equal(buckets.card, 60);
+  assert.equal(buckets.credit, 0);
+});
+
+test('build606Record no duplica servicesAmount dentro de goods cuando goodsAmount se omite', () => {
+  const record = core.build606Record({
+    supplierRnc: '132702077',
+    ncf: 'B0100000001',
+    date: '2026-06-29',
+    subtotal: 1000,
+    servicesAmount: 400,
+    itbis: 180
+  });
+  assert.equal(record[7], 400);
+  assert.equal(record[8], 600);
+  assert.equal(record[9], 1000);
+});
+
+test('calculateCommercialMetrics acota globalDiscountPct e ignora unitCost no finito', () => {
+  const metrics = core.calculateCommercialMetrics([
+    { price: 100, qty: 2, discount: 0, unitCost: 'no-num' },
+    { price: 100, qty: 1, discount: 0, unitCost: 50 }
+  ], 150);
+  assert.equal(metrics.globalDiscountPct, 100);
+  assert.equal(metrics.maxDiscountPct, 100);
+  assert.equal(metrics.coveredRows, 1);
+  assert.equal(metrics.totalCost, 50);
+});
+
+test('seguridad ante valores nulos en helpers principales de billing-core', () => {
+  assert.equal(core.calculateInvoiceTotals(null).total, 0);
+  assert.equal(core.resolveLineTax(null).amount, 0);
+  assert.equal(core.ncfRangeStatus(null, 'B01').type, 'B01');
+  assert.equal(core.paymentBucketsFor607(null).credit, 0);
+});

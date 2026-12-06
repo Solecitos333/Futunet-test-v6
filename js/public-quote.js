@@ -5,12 +5,50 @@
   const errorState = document.getElementById('quote-error');
   const documentView = document.getElementById('quote-document');
   let quote = null;
+  let isSubmitting = false;
 
-  function money(value) { return new Intl.NumberFormat('es-DO', { style: 'currency', currency: 'DOP' }).format(Number(value || 0)); }
+  function money(value) {
+    const num = Number(value);
+    return new Intl.NumberFormat('es-DO', { style: 'currency', currency: 'DOP' }).format(Number.isFinite(num) ? num : 0);
+  }
   function formatDate(value) {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(value || ''))) return '—';
-    const [year, month, day] = value.split('-');
-    return `${day}/${month}/${year}`;
+    if (value && typeof value.toDate === 'function') {
+      const dt = value.toDate();
+      if (dt instanceof Date && !Number.isNaN(dt.getTime())) {
+        const y = dt.getFullYear();
+        const m = String(dt.getMonth() + 1).padStart(2, '0');
+        const d = String(dt.getDate()).padStart(2, '0');
+        return `${d}/${m}/${y}`;
+      }
+    }
+    const raw = String(value || '').trim();
+    const match = raw.match(/^(\d{4})-(\d{2})-(\d{2})(?:$|T|\s)/);
+    if (!match) return '—';
+    return `${match[3]}/${match[2]}/${match[1]}`;
+  }
+  function isQuoteExpired(data) {
+    const raw = String(data?.validUntil || '').trim();
+    const match = raw.match(/^(\d{4}-\d{2}-\d{2})/);
+    if (!match) return false;
+    const now = new Date();
+    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    return match[1] < today;
+  }
+  function showFormError(message) {
+    const errEl = document.getElementById('quote-response-error');
+    if (errEl) {
+      errEl.textContent = message;
+      errEl.hidden = false;
+    } else if (window.showToast) {
+      window.showToast(message, 'danger');
+    }
+  }
+  function clearFormError() {
+    const errEl = document.getElementById('quote-response-error');
+    if (errEl) {
+      errEl.textContent = '';
+      errEl.hidden = true;
+    }
   }
   function setText(id, text) {
     const el = document.getElementById(id);
@@ -41,9 +79,10 @@
     if (!isCreaticos && (/Futunet\s+Suministros/i.test(String(companyName || '').trim()) || !companyName)) {
       companyName = 'Futunet';
     }
+    const docLabel = data.docType === 'proforma' ? 'Factura proforma' : 'Cotización';
     setText('quote-document-type', data.docType === 'proforma' ? 'Factura proforma' : 'Cotización comercial');
     setText('quote-company-name', companyName);
-    document.title = `${companyName} · Cotización ${data.invoiceNumber || ''}`;
+    document.title = `${companyName} · ${docLabel} ${data.invoiceNumber || ''}`.trim();
     const quoteSloganEl = document.getElementById('quote-company-slogan');
     const quoteSlogan = isCreaticos
       ? (issuer.slogan || '')
@@ -77,19 +116,29 @@
     const body = document.getElementById('quote-items');
     if (body) {
       body.innerHTML = '';
-      (Array.isArray(data.items) ? data.items : []).forEach(item => {
-        const row = document.createElement('tr');
-        [item.description || '', Number(item.qty || 0), money(item.price), money(item.tax), money(item.total)].forEach(value => {
-          const cell = document.createElement('td'); cell.textContent = value; row.appendChild(cell);
+      const items = Array.isArray(data.items) ? data.items : [];
+      if (!items.length) {
+        const emptyRow = document.createElement('tr');
+        const emptyCell = document.createElement('td');
+        emptyCell.colSpan = 5;
+        emptyCell.textContent = 'No hay artículos registrados en este documento.';
+        emptyRow.appendChild(emptyCell);
+        body.appendChild(emptyRow);
+      } else {
+        items.forEach(item => {
+          const row = document.createElement('tr');
+          const qtyNum = Number(item?.qty);
+          const safeQty = Number.isFinite(qtyNum) ? qtyNum : 0;
+          [item?.description || '', safeQty, money(item?.price), money(item?.tax), money(item?.total)].forEach(value => {
+            const cell = document.createElement('td'); cell.textContent = value; row.appendChild(cell);
+          });
+          body.appendChild(row);
         });
-        body.appendChild(row);
-      });
+      }
     }
     if (loading) loading.hidden = true;
     if (documentView) documentView.hidden = false;
-    const now = new Date();
-    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-    const expired = data.validUntil && data.validUntil < today;
+    const expired = isQuoteExpired(data);
     if (['accepted', 'rejected'].includes(data.responseStatus)) showResult(data.responseStatus);
     else if (expired) {
       const wrapEl = document.getElementById('quote-response-form-wrap');
@@ -123,6 +172,21 @@
   }
 
   async function respond(status) {
+    if (isSubmitting) return;
+    clearFormError();
+    if (!quote) {
+      showFormError('La cotización aún no está lista. Actualiza la página e inténtalo de nuevo.');
+      return;
+    }
+    if (['accepted', 'rejected'].includes(quote.responseStatus)) {
+      showResult(quote.responseStatus);
+      return;
+    }
+    if (isQuoteExpired(quote)) {
+      showResult('expired');
+      return;
+    }
+
     // 1. Trampa Honeypot contra bots automáticos (OWASP Anti-Automation)
     const hp = document.getElementById('quote-hp-check') || document.querySelector('#quote-response-form input[name="_hp_security_check"]');
     if (hp && hp.value) {
@@ -139,21 +203,34 @@
     const now = Date.now();
     if (lastSub && (now - Number(lastSub)) < 10000) {
       const remaining = Math.ceil((10000 - (now - Number(lastSub))) / 1000);
+      const waitMsg = 'Por favor espera ' + remaining + ' segundos antes de enviar otra respuesta.';
       if (window.showToast) {
-        window.showToast('Por favor espera ' + remaining + ' segundos antes de enviar otra respuesta.', 'info');
-      } else {
-        alert('Por favor espera ' + remaining + ' segundos antes de enviar otra respuesta.');
+        window.showToast(waitMsg, 'info');
       }
+      showFormError(waitMsg);
       return;
     }
 
     const nameEl = document.getElementById('quote-signer-name');
     const termsEl = document.getElementById('quote-accept-terms');
+    if (nameEl) nameEl.setCustomValidity('');
     const name = sanitizeQuoteInput(nameEl?.value);
     const acceptedTerms = !!termsEl?.checked;
-    if (name.length < 3) { nameEl?.reportValidity(); return; }
-    if (!acceptedTerms) { termsEl?.reportValidity(); return; }
+    if (name.length < 3) {
+      if (nameEl) {
+        nameEl.setCustomValidity('Ingresa tu nombre completo (mínimo 3 caracteres).');
+        nameEl.reportValidity();
+      }
+      showFormError('Ingresa tu nombre completo (mínimo 3 caracteres).');
+      return;
+    }
+    if (!acceptedTerms) {
+      termsEl?.reportValidity();
+      showFormError('Debes confirmar que revisaste la cotización y autorizar el tratamiento de datos.');
+      return;
+    }
     const buttons = document.querySelectorAll('#quote-response-form button');
+    isSubmitting = true;
     buttons.forEach(button => { button.disabled = true; });
     try {
       const database = db();
@@ -163,13 +240,16 @@
         responseStatus: status, signerName: name, responseNote: noteVal,
         acceptedTerms: true, respondedAt: serverTime(), updatedAt: serverTime()
       });
+      quote.responseStatus = status;
       try {
         sessionStorage.setItem(cooldownKey, String(Date.now()));
       } catch (_) {}
       showResult(status);
     } catch (error) {
       buttons.forEach(button => { button.disabled = false; });
-      fail('No se pudo registrar la respuesta. Actualiza la página y vuelve a intentarlo.');
+      showFormError('No se pudo registrar la respuesta. Verifica tu conexión y vuelve a intentarlo.');
+    } finally {
+      isSubmitting = false;
     }
   }
 
@@ -198,6 +278,12 @@
     document.getElementById('quote-response-form')?.addEventListener('submit', event => { event.preventDefault(); respond('accepted'); });
     document.getElementById('quote-reject-button')?.addEventListener('click', () => respond('rejected'));
     document.getElementById('quote-print-button')?.addEventListener('click', () => window.print());
+    document.getElementById('quote-signer-name')?.addEventListener('input', event => {
+      event.target.setCustomValidity('');
+      clearFormError();
+    });
+    document.getElementById('quote-accept-terms')?.addEventListener('change', clearFormError);
+    document.getElementById('quote-response-note')?.addEventListener('input', clearFormError);
     init();
   }
 

@@ -203,6 +203,12 @@ service cloud.firestore {
              request.resource.data.initialCash == resource.data.initialCash &&
              request.resource.data.openedByUid == request.auth.uid &&
              request.resource.data.status in ['open', 'closed'] &&
+             (request.resource.data.status == 'open' || (
+               request.resource.data.closedBy == request.auth.uid &&
+               request.resource.data.realCash is number && request.resource.data.realCash >= 0 &&
+               request.resource.data.expectedCash is number &&
+               request.resource.data.difference is number
+             )) &&
              request.resource.data.diff(resource.data).affectedKeys().hasOnly([
                'openedByUid', 'salesCash', 'salesCard', 'salesNfc', 'salesTransfer',
                'salesCredit', 'transactionsCount', 'closedAt', 'closedBy',
@@ -269,6 +275,25 @@ service cloud.firestore {
              ]) &&
              request.resource.data.paidAmount > resource.data.paidAmount &&
              request.resource.data.status in ['partial', 'paid'];
+    }
+
+    function isUnpostedInvoiceContentUpdate() {
+      return resource.data.docType == 'invoice' &&
+             resource.data.status in ['pending', 'unpaid'] &&
+             resource.data.ncf == '' &&
+             resource.data.paidAmount == 0 &&
+             resource.data.inventoryEffects is list &&
+             resource.data.inventoryEffects.size() == 0 &&
+             (!('creditedAmount' in resource.data) || resource.data.creditedAmount == 0) &&
+             (!('debitedAmount' in resource.data) || resource.data.debitedAmount == 0) &&
+             request.resource.data.docType == 'invoice' &&
+             request.resource.data.ncf == '' &&
+             request.resource.data.paidAmount == 0 &&
+             request.resource.data.inventoryEffects == resource.data.inventoryEffects &&
+             request.resource.data.inventoryPostedAt == resource.data.inventoryPostedAt &&
+             request.resource.data.companyCode == resource.data.companyCode &&
+             request.resource.data.createdBy == resource.data.createdBy &&
+             request.resource.data.status in ['pending', 'unpaid'];
     }
 
     function isCancellationOnlyInvoiceUpdate() {
@@ -1020,6 +1045,7 @@ service cloud.firestore {
             invoiceId
           )) ||
         (isCreaticosOperator() && resource.data.docType in ['quote', 'proforma']) ||
+        (isCreaticosOperator() && isUnpostedInvoiceContentUpdate()) ||
         (isCreaticosOperator() && isPaymentOnlyInvoiceUpdate() &&
           existsAfter(/databases/$(database)/documents/creaticos_payments/$(request.resource.data.lastPaymentId)) &&
           getAfter(/databases/$(database)/documents/creaticos_payments/$(request.resource.data.lastPaymentId)).data.invoiceId == invoiceId &&
@@ -1178,6 +1204,7 @@ service cloud.firestore {
             invoiceId
           )) ||
         (isFutunetOperator() && resource.data.docType in ['quote', 'proforma']) ||
+        (isFutunetOperator() && isUnpostedInvoiceContentUpdate()) ||
         (isFutunetOperator() && isPaymentOnlyInvoiceUpdate() &&
           existsAfter(/databases/$(database)/documents/futunet_payments/$(request.resource.data.lastPaymentId)) &&
           getAfter(/databases/$(database)/documents/futunet_payments/$(request.resource.data.lastPaymentId)).data.invoiceId == invoiceId &&

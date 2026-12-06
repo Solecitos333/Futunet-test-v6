@@ -435,7 +435,7 @@ test('Resiliencia de Ciclo de Vida: Inicialización universal con document.ready
     { path: 'punto-de-venta.html', pattern: "if (document.readyState === 'loading')" },
     { path: 'sugerencias.html', pattern: "if (document.readyState === 'loading')" },
     { path: 'mi-cuenta.html', pattern: "if (document.readyState === 'loading')" },
-    { path: 'facturacion.html', pattern: "if (document.readyState === 'loading')" },
+    { path: 'js/billing-bootstrap.js', pattern: "if (document.readyState === 'loading')" },
     { path: 'admin.html', pattern: "if (document.readyState === 'loading')" },
     { path: 'index.html', pattern: "if (document.readyState === 'loading')" },
     { path: 'energia-climatizacion.html', pattern: "if (document.readyState === 'loading')" },

@@ -15,7 +15,7 @@ window.ERPBilling = (function () {
   const DEFAULT_RESTAURANT_TABLES = Array.from({ length: 12 }, (_, index) => `Mesa ${index + 1}`);
   let activeCompanyCode = 'CREATICOS';
   let isCreaticos = true;
-  let isPanitas = false;
+  const isPanitas = false;
   let collectionClients = '';
   let collectionInvoices = '';
   let collectionPayments = '';
@@ -37,9 +37,8 @@ window.ERPBilling = (function () {
     localStorage.setItem('active_company_code', activeCompanyCode);
     sessionStorage.setItem('active_company_code', activeCompanyCode);
     isCreaticos = activeCompanyCode === 'CREATICOS';
-    isPanitas = activeCompanyCode === 'PANITAS';
 
-    const prefix = isCreaticos ? 'creaticos' : (isPanitas ? 'panitas' : 'futunet');
+    const prefix = isCreaticos ? 'creaticos' : 'futunet';
     collectionClients = `${prefix}_clients`;
     collectionInvoices = `${prefix}_invoices`;
     collectionPayments = `${prefix}_payments`;
@@ -49,18 +48,18 @@ window.ERPBilling = (function () {
     collectionInventoryMovements = `${prefix}_inventory_movements`;
     collectionNcfRegistry = `${prefix}_ncf_registry`;
     collectionRefunds = `${prefix}_refunds`;
-    collectionProducts = isCreaticos ? 'creaticos_products' : (isPanitas ? 'panitas_products' : 'products');
+    collectionProducts = isCreaticos ? 'creaticos_products' : 'products';
   }
 
   // Firestore DB reference
   function getDB() { return window.FutunetFirebase.db; }
 
   function inventoryProductTarget(db, compositeId) {
-    const match = /^(creaticos|futunet|panitas)_(.+)$/.exec(String(compositeId || ''));
+    const match = /^(creaticos|futunet)_(.+)$/.exec(String(compositeId || ''));
     if (!match) return null;
     const sourceCollection = match[1] === 'creaticos'
       ? 'creaticos_products'
-      : (match[1] === 'panitas' ? 'panitas_products' : 'products');
+      : 'products';
     return {
       productId: compositeId,
       documentId: match[2],
@@ -73,7 +72,7 @@ window.ERPBilling = (function () {
     const aggregated = new Map();
     (items || []).forEach(item => {
       const productId = String(item.productId || '');
-      if (!/^(creaticos|futunet|panitas)_/.test(productId)) return;
+      if (!/^(creaticos|futunet)_/.test(productId)) return;
       const current = aggregated.get(productId) || { ...item, qty: 0 };
       current.qty += Number(item.qty || 0);
       aggregated.set(productId, current);
@@ -82,11 +81,11 @@ window.ERPBilling = (function () {
   }
 
   function productCategorySnapshot(compositeId) {
-    const match = /^(creaticos|futunet|panitas)_(.+)$/.exec(String(compositeId || ''));
+    const match = /^(creaticos|futunet)_(.+)$/.exec(String(compositeId || ''));
     if (!match) return 'Otros';
     const source = match[1] === 'creaticos'
       ? creaticosProducts
-      : (match[1] === 'futunet' ? futunetProducts : products);
+      : futunetProducts;
     const product = source.find(item => item.id === match[2]);
     return String(product && product.category || (match[1] === 'creaticos' ? 'Servicios Creaticos' : 'Otros'));
   }
@@ -95,18 +94,49 @@ window.ERPBilling = (function () {
     const authUser = window.firebase && firebase.auth ? firebase.auth().currentUser : null;
     if (!authUser) throw new Error('La sesión expiró. Inicia sesión nuevamente.');
     const idToken = await authUser.getIdToken();
-    const response = await fetch(`${BILLING_API_BASE_URL}/api/rnc/consulta?rnc=${encodeURIComponent(cleanRnc)}`, {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${idToken}`,
-        'X-Company-Code': activeCompanyCode
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId = controller ? setTimeout(() => controller.abort(), 11000) : null;
+    let response;
+    try {
+      const fetchOpts = {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+          'X-Company-Code': activeCompanyCode
+        }
+      };
+      if (controller) fetchOpts.signal = controller.signal;
+      response = await fetch(`${BILLING_API_BASE_URL}/api/rnc/consulta?rnc=${encodeURIComponent(cleanRnc)}`, fetchOpts);
+    } catch (err) {
+      if (err && err.name === 'AbortError') {
+        throw new Error('La consulta DGII tardó demasiado (el servidor puede estar iniciando). Intenta de nuevo en unos segundos.');
       }
-    });
+      throw new Error('No se pudo conectar con el servicio de consulta DGII. Verifica tu conexión.');
+    } finally {
+      if (timeoutId !== null) clearTimeout(timeoutId);
+    }
+
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
-      throw new Error(data.detail || data.mensaje || `Error HTTP ${response.status}`);
+      const detail = data && (data.detail || data.mensaje || data.message);
+      if (response.status === 401) {
+        throw new Error(detail || 'Sesión no autorizada o expirada para consultar la DGII.');
+      }
+      if (response.status === 403) {
+        throw new Error(detail || 'No tienes permisos o correo verificado para consultar la DGII.');
+      }
+      if (response.status === 429) {
+        throw new Error(detail || 'Se alcanzó el límite de consultas DGII. Espera unos minutos e intenta de nuevo.');
+      }
+      if (response.status >= 500) {
+        throw new Error(detail || 'El servicio de consulta DGII no está disponible temporalmente.');
+      }
+      throw new Error(detail || `Error HTTP ${response.status}`);
     }
-    if (data && data.error) throw new Error(data.mensaje || data.error);
+    if (data && (data.error || data.ok === false || data.success === false)) {
+      const msg = data.mensaje || data.detail || data.message || (typeof data.error === 'string' ? data.error : 'Error en la consulta DGII.');
+      throw new Error(msg);
+    }
     return data;
   }
 
@@ -158,16 +188,17 @@ window.ERPBilling = (function () {
     const container = document.getElementById('toast-container');
     if (!container) return;
 
+    const normalizedType = type === 'error' ? 'danger' : (type || 'info');
     const toast = document.createElement('div');
-    toast.className = `erp-toast toast-${type}`;
+    toast.className = `erp-toast toast-${normalizedType}`;
     
     // Select icon based on type
     let icon = '';
-    if (type === 'success') {
+    if (normalizedType === 'success') {
       icon = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M20 6 9 17l-5-5"/></svg>`;
-    } else if (type === 'danger') {
+    } else if (normalizedType === 'danger') {
       icon = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></svg>`;
-    } else if (type === 'warning') {
+    } else if (normalizedType === 'warning') {
       icon = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" x2="12" y1="9" y2="13"/><line x1="12" x2="12.01" y1="17" y2="17"/></svg>`;
     } else {
       icon = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="16" y2="12"/><line x1="12" x2="12.01" y1="8" y2="8"/></svg>`;
@@ -308,14 +339,31 @@ window.ERPBilling = (function () {
   let isProcessingPosSale = false;
   let pendingPosManualReference = '';
   let lastFocusedBeforeModal = null;
+  let currentViewedInvoiceId = '';
+  let lastViewedInvoice = null;
+  let openedViewedFromPos = false;
+  let activeInvoiceSubTab = 'list';
   let restaurantOrders = [];
   let restaurantOrdersLoaded = false;
   let unsubscribeRestaurantOrders = null;
   let restaurantClockTimer = null;
 
-  // Pagination for Invoices
+  // Pagination for Invoices, Clients & Products
   let invoiceCurrentPage = 1;
   const invoicePageSize = 10;
+  let clientCurrentPage = 1;
+  const clientPageSize = 10;
+  let clientFilterTimer = null;
+  let productCurrentPage = 1;
+  const productPageSize = 10;
+  let productFilterTimer = null;
+
+  function getDefaultTaxRate() {
+    const raw = settings && settings.defaultTax != null && settings.defaultTax !== ''
+      ? Number(settings.defaultTax)
+      : NaN;
+    return Number.isFinite(raw) ? raw : 18;
+  }
 
   // Edit State
   let editingInvoiceId = null;
@@ -344,7 +392,7 @@ window.ERPBilling = (function () {
   // Security Context
   let currentUser = null;
   let isUserAdmin = false;
-  let isKitchenOnly = false;
+  let hasGeneralErpAccess = false;
 
   async function init(userData) {
     configureTenant(userData);
@@ -359,30 +407,26 @@ window.ERPBilling = (function () {
                   roles.includes('admin') || 
                   roles.includes('erp_admin') || 
                   roles.includes(tenantAdminRole);
-    const hasGeneralErpAccess = isUserAdmin ||
+    hasGeneralErpAccess = isUserAdmin ||
       roles.includes('editor') ||
       roles.includes('erp_operator') ||
       roles.includes(`${activeCompany}_operator`) ||
       roles.includes(`${activeCompany}_user`) ||
       roles.includes(`${activeCompany}_usuario`);
-    isKitchenOnly = isPanitas && roles.includes('panitas_kitchen') && !hasGeneralErpAccess;
 
     document.querySelectorAll('[data-rnc-lookup]').forEach(button => {
-      button.hidden = !isUserAdmin;
+      button.hidden = !hasGeneralErpAccess;
     });
     const productFormTab = document.getElementById('subtab-btn-products-form');
     if (productFormTab) productFormTab.hidden = !isUserAdmin;
+    const newProductBtn = document.getElementById('btn-new-product');
+    if (newProductBtn) newProductBtn.hidden = !isUserAdmin;
 
     console.log('%c✏️ Initializing ERP Billing System for ' + activeCompanyCode + '...', 'color: #0a70a2; font-weight: bold;');
     try {
       applyTenantTheme();
       initializeModalAccessibility();
       await loadSettings();
-      if (isKitchenOnly) {
-        setupEventListeners();
-        startRestaurantRealtime();
-        return;
-      }
       await fetchAllData();
       await checkActiveCashSession();
       const fiscalPeriodInput = document.getElementById('fiscal-report-period');
@@ -391,9 +435,6 @@ window.ERPBilling = (function () {
       }
       initDashboard();
       setupEventListeners();
-      if (isPanitas) {
-        startRestaurantRealtime();
-      }
     } catch (err) {
       console.error('Error initializing ERP Billing:', err);
       showToast(billingInitializationErrorMessage(err), 'danger');
@@ -411,13 +452,6 @@ window.ERPBilling = (function () {
       root.style.setProperty('--bg-layout', 'linear-gradient(180deg, #f8faff 0%, #eef2ff 100%)');
       root.style.setProperty('--card-shadow', '0 10px 30px -10px rgba(99, 102, 241, 0.08), 0 1px 3px rgba(99, 102, 241, 0.03)');
       root.style.setProperty('--input-focus', 'rgba(99, 102, 241, 0.15)');
-    } else if (isPanitas) {
-      root.style.setProperty('--primary', '#ea580c');
-      root.style.setProperty('--primary-hover', '#c2410c');
-      root.style.setProperty('--primary-rgb', '234, 88, 12');
-      root.style.setProperty('--bg-layout', 'linear-gradient(180deg, #fffaf5 0%, #ffedd5 100%)');
-      root.style.setProperty('--card-shadow', '0 10px 30px -10px rgba(234, 88, 12, 0.08), 0 1px 3px rgba(234, 88, 12, 0.03)');
-      root.style.setProperty('--input-focus', 'rgba(234, 88, 12, 0.15)');
     } else {
       root.style.setProperty('--primary', '#0a70a2');
       root.style.setProperty('--primary-hover', '#085d88');
@@ -430,36 +464,24 @@ window.ERPBilling = (function () {
     // Set page title
     const pageTitle = document.getElementById('page-title');
     if (pageTitle) {
-      if (isCreaticos) {
-        pageTitle.textContent = 'Creaticos Group';
-      } else if (isPanitas) {
-        pageTitle.textContent = 'Los Panitas By Nechy';
-      } else {
-        pageTitle.textContent = 'Futunet';
-      }
+      pageTitle.textContent = isCreaticos ? 'Creaticos Group' : 'Futunet';
     }
 
     // Set sidebar logos/names
     const sbLogo = document.getElementById('sidebar-brand-logo');
     if (sbLogo) {
-      if (isCreaticos) sbLogo.src = 'img/logo-creaticos-icon.png';
-      else if (isPanitas) sbLogo.src = 'img/logo-panitas.png';
-      else sbLogo.src = 'img/logo-navbar.webp';
+      sbLogo.src = isCreaticos ? 'img/logo-creaticos-icon.png' : 'img/logo-navbar.webp';
     }
     
     const sbName = document.getElementById('sidebar-brand-name');
     if (sbName) {
-      if (isCreaticos) sbName.textContent = 'Creaticos Group';
-      else if (isPanitas) sbName.textContent = 'Los Panitas';
-      else sbName.textContent = 'Futunet';
+      sbName.textContent = isCreaticos ? 'Creaticos Group' : 'Futunet';
     }
 
     // Set view/printable logo
     const viewLogoEl = document.getElementById('view-company-logo');
     if (viewLogoEl) {
-      if (isCreaticos) viewLogoEl.src = 'img/logo-creaticos-full.webp';
-      else if (isPanitas) viewLogoEl.src = 'img/logo-panitas.png';
-      else viewLogoEl.src = 'img/futunet-logo-clean.png';
+      viewLogoEl.src = isCreaticos ? 'img/logo-creaticos-full.webp' : 'img/futunet-logo-clean.png';
     }
 
     // Show/hide division selector
@@ -473,11 +495,6 @@ window.ERPBilling = (function () {
           <option value="sublimacion">Creaticos Sublimación</option>
         `;
         if (divisionGroup) divisionGroup.style.display = 'block';
-      } else if (isPanitas) {
-        divisionSelect.innerHTML = `
-          <option value="general">Los Panitas</option>
-        `;
-        if (divisionGroup) divisionGroup.style.display = 'none';
       } else {
         divisionSelect.innerHTML = `
           <option value="general">Futunet</option>
@@ -490,20 +507,13 @@ window.ERPBilling = (function () {
     const pSourceFilter = document.getElementById('products-source-filter');
     if (pSourceFilter) {
       pSourceFilter.value = isCreaticos ? 'creaticos' : 'futunet';
-      pSourceFilter.style.display = (isCreaticos || isPanitas) ? 'none' : 'inline-block';
+      pSourceFilter.style.display = isCreaticos ? 'none' : 'inline-block';
     }
 
     // Show/hide POS categories
     const posCategoriesList = document.getElementById('pos-categories-list');
     if (posCategoriesList) {
-      posCategoriesList.style.display = (isCreaticos || isPanitas) ? 'flex' : 'none';
-      if (isPanitas) {
-        posCategoriesList.innerHTML = `
-          <button type="button" class="pos-category-btn is-active" id="pos-cat-all" data-erp-click="ERPBilling.filterPosCategory('all')">Todos</button>
-          <button type="button" class="pos-category-btn" id="pos-cat-comida" data-erp-click="ERPBilling.filterPosCategory('comida')">Comida</button>
-          <button type="button" class="pos-category-btn" id="pos-cat-bebidas" data-erp-click="ERPBilling.filterPosCategory('bebidas')">Bebidas</button>
-        `;
-      }
+      posCategoriesList.style.display = isCreaticos ? 'flex' : 'none';
     }
 
     // Show/hide product source group
@@ -518,24 +528,24 @@ window.ERPBilling = (function () {
     if (posCatCreaticos) posCatCreaticos.style.display = isCreaticos ? 'inline-block' : 'none';
     if (posCatFutunet) posCatFutunet.style.display = isCreaticos ? 'inline-block' : 'none';
 
-    // Show/hide restaurant fields and mesas container
+    // Keep legacy restaurant UI elements hidden
     const restFields = document.getElementById('pos-restaurant-fields');
-    if (restFields) restFields.style.display = isPanitas ? 'block' : 'none';
+    if (restFields) restFields.style.display = 'none';
 
     const restTables = document.getElementById('pos-restaurant-tables-container');
-    if (restTables) restTables.style.display = isPanitas ? 'block' : 'none';
+    if (restTables) restTables.style.display = 'none';
 
     const restSettings = document.getElementById('restaurant-settings-group');
-    if (restSettings) restSettings.style.display = isPanitas ? 'block' : 'none';
+    if (restSettings) restSettings.style.display = 'none';
 
     // Dynamic titles for Dashboard and Settings
     const dashboardTitle = document.getElementById('dashboard-panel-title');
     if (dashboardTitle) {
-      dashboardTitle.textContent = isCreaticos ? 'Dashboard Creaticos Group' : (isPanitas ? 'Dashboard Los Panitas' : 'Dashboard Futunet');
+      dashboardTitle.textContent = isCreaticos ? 'Dashboard Creaticos Group' : 'Dashboard Futunet';
     }
     const settingsTitle = document.getElementById('settings-panel-title');
     if (settingsTitle) {
-      settingsTitle.textContent = isCreaticos ? 'Configuración de Creaticos Group' : (isPanitas ? 'Configuración de Los Panitas' : 'Configuración de Futunet');
+      settingsTitle.textContent = isCreaticos ? 'Configuración de Creaticos Group' : 'Configuración de Futunet';
     }
   }
 
@@ -668,13 +678,6 @@ window.ERPBilling = (function () {
       if (settings.ncfB15Seq === undefined) settings.ncfB15Seq = 1;
       if (settings.ncfB12Prefix === undefined) settings.ncfB12Prefix = 'B12';
       if (settings.ncfB12Seq === undefined) settings.ncfB12Seq = 1;
-      if (isPanitas) {
-        try {
-          settings.restaurantTables = BillingCore.normalizeRestaurantTables(settings.restaurantTables || DEFAULT_RESTAURANT_TABLES);
-        } catch (error) {
-          settings.restaurantTables = DEFAULT_RESTAURANT_TABLES.slice();
-        }
-      }
     } else {
       // Default initial settings based on tenant
       if (isCreaticos) {
@@ -701,32 +704,6 @@ window.ERPBilling = (function () {
           ncfB12Prefix: 'B12',
           ncfB12Seq: 1,
           defaultTax: 18
-        };
-      } else if (isPanitas) {
-        settings = {
-          name: 'Los Panitas By Nechy',
-          rnc: 'N/D',
-          phone: '829-459-7437',
-          email: '',
-          address: 'C/7, detrás Bomba Texaco, al lado McDonald\'s, Las Colinas, Stgo',
-          invoicePrefix: 'PAN-',
-          nextInvoiceNum: 1001,
-          quotePrefix: 'COT-',
-          nextQuoteNum: 1001,
-          proformaPrefix: 'PROF-',
-          nextProformaNum: 1001,
-          ncfB01Prefix: 'B01',
-          ncfB01Seq: 1,
-          ncfB02Prefix: 'B02',
-          ncfB02Seq: 1,
-          ncfB14Prefix: 'B14',
-          ncfB14Seq: 1,
-          ncfB15Prefix: 'B15',
-          ncfB15Seq: 1,
-          ncfB12Prefix: 'B12',
-          ncfB12Seq: 1,
-          defaultTax: 0,
-          restaurantTables: DEFAULT_RESTAURANT_TABLES.slice()
         };
       } else {
         settings = {
@@ -887,13 +864,7 @@ window.ERPBilling = (function () {
         clients.push({ id: doc.id, ...doc.data() });
       });
 
-      if (isPanitas) {
-        const panitasSnap = await getDB().collection(collectionProducts).get();
-        products = [];
-        panitasSnap.forEach(doc => {
-          products.push({ id: doc.id, ...doc.data(), _isCreaticos: false });
-        });
-      } else if (isCreaticos) {
+      if (isCreaticos) {
         const productsSnap = await getDB().collection('creaticos_products').get();
         creaticosProducts = [];
         productsSnap.forEach(doc => {
@@ -958,9 +929,7 @@ window.ERPBilling = (function () {
     showTableSkeletons();
     try {
       const database = getDB();
-      const productCollections = isPanitas
-        ? [collectionProducts]
-        : (isCreaticos ? ['creaticos_products', 'products'] : ['products']);
+      const productCollections = isCreaticos ? ['creaticos_products', 'products'] : ['products'];
       const invoiceQuery = database.collection(collectionInvoices).orderBy('updatedAt', 'desc').limit(DATA_PAGE_SIZE);
       const paymentQuery = database.collection(collectionPayments).orderBy('timestamp', 'desc').limit(PAYMENT_PAGE_SIZE);
       const [clientsSnap, productSnapshots, invoicesSnap, paymentsSnap, refundsSnap] = await Promise.all([
@@ -981,11 +950,7 @@ window.ERPBilling = (function () {
       hasMoreInvoiceHistory = invoicesSnap.size === DATA_PAGE_SIZE;
       hasMorePaymentHistory = paymentsSnap.size === PAYMENT_PAGE_SIZE;
 
-      if (isPanitas) {
-        products = productSnapshots[0].docs.map(doc => ({ id: doc.id, ...doc.data(), _isCreaticos: false }));
-        creaticosProducts = [];
-        futunetProducts = [];
-      } else if (isCreaticos) {
+      if (isCreaticos) {
         creaticosProducts = productSnapshots[0].docs.map(doc => ({ id: doc.id, ...doc.data(), _isCreaticos: true }));
         futunetProducts = productSnapshots[1].docs.map(doc => ({ id: doc.id, ...doc.data(), _isCreaticos: false }));
         const sourceElement = document.getElementById('products-source-filter');
@@ -1148,6 +1113,38 @@ window.ERPBilling = (function () {
       }
     });
 
+    // Atajos de teclado del POS (documentados en la barra de atajos).
+    document.addEventListener('keydown', function (event) {
+      const posContent = document.getElementById('subtab-invoices-pos');
+      if (!posContent || !posContent.classList.contains('is-active')) return;
+      if (document.querySelector('.admin-modal.is-open')) return;
+      const target = event.target;
+      if (event.key === 'Enter' && target && target.id === 'pos-product-search') {
+        const code = String(target.value || '').trim();
+        const pool = creaticosProducts.concat(futunetProducts);
+        const match = BillingCore.matchPosProductByCode(pool, code);
+        if (match) {
+          event.preventDefault();
+          addPosCartItem(match);
+          target.value = '';
+          searchPosProducts('');
+        }
+        return;
+      }
+      const map = { F2: 'search', F4: 'cash', F6: 'card', F7: 'nfc', F9: 'session' };
+      const action = map[event.key];
+      if (!action || event.ctrlKey || event.altKey || event.metaKey) return;
+      event.preventDefault();
+      if (action === 'search') {
+        const input = document.getElementById('pos-product-search');
+        if (input) { input.focus(); input.select(); }
+      } else if (action === 'session') {
+        handleCashSessionAction();
+      } else {
+        checkoutPos(action);
+      }
+    });
+
     // Barcode scanner keyboard wedge global listener
     let barcodeBuffer = '';
     let lastKeyTime = Date.now();
@@ -1182,11 +1179,31 @@ window.ERPBilling = (function () {
     });
 
     setupRncAutoLookup();
+
+    const settingsForm = document.getElementById('settings-editor-form');
+    if (settingsForm && !settingsForm.dataset.tabValidationAttached) {
+      let settingsInvalidTabLock = false;
+      settingsForm.addEventListener('invalid', function (event) {
+        if (settingsInvalidTabLock) return;
+        settingsInvalidTabLock = true;
+        queueMicrotask(() => { settingsInvalidTabLock = false; });
+        const panel = event.target && typeof event.target.closest === 'function'
+          ? event.target.closest('.settings-tab-panel')
+          : null;
+        if (panel && panel.dataset && panel.dataset.settingsPanel) {
+          switchSettingsTab(panel.dataset.settingsPanel);
+        }
+        if (event.target && typeof event.target.focus === 'function') {
+          try { event.target.focus(); } catch (err) {}
+        }
+      }, true);
+      settingsForm.dataset.tabValidationAttached = 'true';
+    }
   }
 
   // Set up listeners for automatic RNC lookup
   function setupRncAutoLookup() {
-    if (!isUserAdmin) return;
+    if (!hasGeneralErpAccess) return;
     const inputs = [
       { rncId: 'form-invoice-client-rnc', nameId: 'form-invoice-client-name', idId: 'form-invoice-client-id', context: 'invoice-form' },
       { rncId: 'form-client-rnc', nameId: 'form-client-name', idId: 'form-client-id', context: 'client-form' }
@@ -1279,18 +1296,56 @@ window.ERPBilling = (function () {
             }
           } catch (err) {
             console.error(err);
+            sugBox.onclick = null;
             sugBox.style.background = 'rgba(239, 68, 68, 0.1)';
             sugBox.style.border = '1px solid rgba(239, 68, 68, 0.2)';
             sugBox.style.color = '#ef4444';
-            sugBox.innerHTML = '❌ Error de consulta DGII';
+            sugBox.textContent = '❌ ' + (err && err.message ? err.message : 'Error de consulta DGII');
           }
         }, 300);
       });
     });
   }
 
+  function syncSidebarActiveNav(targetNav) {
+    const navItems = document.querySelectorAll('.admin-nav-item[data-nav]');
+    if (!navItems.length) return;
+    let effectiveTarget = targetNav;
+    if (targetNav === 'invoice-view') effectiveTarget = 'invoices';
+    else if (targetNav === 'client-profile') effectiveTarget = 'clients';
+    else if (targetNav === 'invoices') {
+      if (activeInvoiceSubTab === 'pos' && document.querySelector('.admin-nav-item[data-nav="pos"]')) {
+        effectiveTarget = 'pos';
+      } else if (activeInvoiceSubTab === 'sessions' && document.querySelector('.admin-nav-item[data-nav="sessions"]')) {
+        effectiveTarget = 'sessions';
+      }
+    }
+    navItems.forEach(item => {
+      const isMatch = item.getAttribute('data-nav') === effectiveTarget;
+      item.classList.toggle('is-active', isMatch);
+      if (isMatch) item.setAttribute('aria-current', 'page');
+      else item.removeAttribute('aria-current');
+    });
+  }
+
   // Switch Panel View
   function switchPanel(panelId) {
+    if (panelId !== 'clients') {
+      returnToPos = false;
+      returnToInvoice = false;
+      if (clientFilterTimer) {
+        clearTimeout(clientFilterTimer);
+        clientFilterTimer = null;
+      }
+    }
+    if (panelId !== 'products' && productFilterTimer) {
+      clearTimeout(productFilterTimer);
+      productFilterTimer = null;
+    }
+    if (panelId !== 'invoices' && invoiceFilterTimer) {
+      clearTimeout(invoiceFilterTimer);
+      invoiceFilterTimer = null;
+    }
     if (typeof window.ERPBillingWorkflows !== 'undefined' && typeof window.ERPBillingWorkflows.flushDraftNow === 'function') {
       window.ERPBillingWorkflows.flushDraftNow();
     }
@@ -1299,6 +1354,8 @@ window.ERPBilling = (function () {
     
     const panel = document.getElementById('panel-' + panelId);
     if (panel) panel.classList.add('is-active');
+
+    syncSidebarActiveNav(panelId);
 
     // Scroll to top of content
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1335,8 +1392,36 @@ window.ERPBilling = (function () {
 
   function invoiceBalance(invoice) {
     if (isFiscalAdjustment(invoice)) return 0;
-    const effectivePaid = Number(invoice.paidAmount || 0) - Number(invoice.refundedAmount || 0);
+    const effectivePaid = typeof BillingCore.invoiceEffectivePaid === 'function'
+      ? BillingCore.invoiceEffectivePaid(invoice)
+      : Math.max(0, BillingCore.roundMoney(Number(invoice.paidAmount || 0) - Number(invoice.refundedAmount || 0)));
     return Math.max(0, BillingCore.roundMoney(invoiceNetTotal(invoice) - effectivePaid));
+  }
+
+  function hasPostedInventoryEffects(invoice) {
+    return Array.isArray(invoice && invoice.inventoryEffects) && invoice.inventoryEffects.length > 0;
+  }
+
+  function isEditableUnpostedInvoice(inv) {
+    return Boolean(
+      inv &&
+      inv.docType === 'invoice' &&
+      ['pending', 'unpaid'].includes(inv.status) &&
+      !inv.ncf &&
+      Array.isArray(inv.inventoryEffects) &&
+      inv.inventoryEffects.length === 0 &&
+      Boolean(inv.inventoryPostedAt) &&
+      Number(inv.paidAmount || 0) <= 0 &&
+      !Number(inv.creditedAmount || 0) &&
+      !Number(inv.debitedAmount || 0)
+    );
+  }
+
+  function isEditingExistingInvoiceForm(docType = null) {
+    if (!editingInvoiceId) return false;
+    const orig = invoices.find(i => i.id === editingInvoiceId);
+    if (orig) return (orig.docType || orig.type) === 'invoice';
+    return docType === 'invoice';
   }
 
   // ═══════════════════════════════════════════
@@ -1419,7 +1504,14 @@ window.ERPBilling = (function () {
     const recentBody = document.getElementById('db-recent-invoices-body');
     recentBody.innerHTML = '';
     
-    const recent = periodInvoices.slice(0, 5);
+    const recent = periodInvoices.slice().sort((a, b) => {
+      const dateA = BillingCore.parseDateOnly(a.date)?.getTime() || 0;
+      const dateB = BillingCore.parseDateOnly(b.date)?.getTime() || 0;
+      if (dateB !== dateA) return dateB - dateA;
+      const modDiff = BillingCore.getDocumentModificationTime(b) - BillingCore.getDocumentModificationTime(a);
+      if (modDiff !== 0) return modDiff;
+      return String(b.invoiceNumber || b.id || '').localeCompare(String(a.invoiceNumber || a.id || ''));
+    }).slice(0, 5);
     if (recent.length === 0) {
       recentBody.innerHTML = `<tr><td colspan="3" style="text-align:center;color:var(--text-muted);padding:20px;">No hay facturas registradas</td></tr>`;
     } else {
@@ -1437,12 +1529,12 @@ window.ERPBilling = (function () {
     }
 
     // Build statistics charts
-    renderMonthlyChart();
+    renderMonthlyChart(windowRange);
     renderCategoryChart(periodInvoices);
     renderPaymentBreakdown(periodInvoices, windowRange);
   }
 
-  function renderMonthlyChart() {
+  function renderMonthlyChart(windowRange = dashboardDateWindow()) {
     const ctx = document.getElementById('chart-billing-trend');
     if (!ctx) return;
 
@@ -1450,22 +1542,39 @@ window.ERPBilling = (function () {
       dashboardChart.destroy();
     }
 
-    // Process last 6 months invoice statistics
     const monthNames = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
     const monthlySales = {};
 
-    // Get current last 6 months list
+    const endRef = windowRange && windowRange.end ? windowRange.end : new Date();
+    const endMonth = new Date(endRef.getFullYear(), endRef.getMonth(), 1);
+    let startMonth = null;
+    if (windowRange && windowRange.start) {
+      startMonth = new Date(windowRange.start.getFullYear(), windowRange.start.getMonth(), 1);
+    } else {
+      invoices.forEach(inv => {
+        if (inv.status === 'cancelled' || !['invoice', 'credit_note', 'debit_note'].includes(inv.docType)) return;
+        const parsed = BillingCore.parseDateOnly(inv.date);
+        if (!parsed) return;
+        const candidate = new Date(parsed.getFullYear(), parsed.getMonth(), 1);
+        if (!startMonth || candidate < startMonth) startMonth = candidate;
+      });
+      if (!startMonth) {
+        startMonth = new Date(endMonth.getFullYear(), endMonth.getMonth() - 5, 1);
+      }
+    }
+
     const labels = [];
-    const today = new Date();
-    for (let i = 5; i >= 0; i--) {
-      const d = new Date(today.getFullYear(), today.getMonth() - i, 1);
-      const key = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
+    const cursor = new Date(startMonth.getFullYear(), startMonth.getMonth(), 1);
+    while (cursor <= endMonth) {
+      const key = cursor.getFullYear() + '-' + String(cursor.getMonth() + 1).padStart(2, '0');
       monthlySales[key] = 0;
-      labels.push({ key: key, label: monthNames[d.getMonth()] + ' ' + d.getFullYear() });
+      labels.push({ key: key, label: monthNames[cursor.getMonth()] + ' ' + cursor.getFullYear() });
+      cursor.setMonth(cursor.getMonth() + 1);
     }
 
     invoices.forEach(inv => {
       if (inv.status === 'cancelled' || !['invoice', 'credit_note', 'debit_note'].includes(inv.docType)) return;
+      if (!dateInDashboardWindow(inv.date, windowRange)) return;
       const date = BillingCore.parseDateOnly(inv.date);
       if (date) {
         const key = date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0');
@@ -1475,7 +1584,7 @@ window.ERPBilling = (function () {
       }
     });
 
-    const data = labels.map(l => monthlySales[l.key]);
+    const data = labels.map(l => BillingCore.roundMoney(monthlySales[l.key]));
 
     dashboardChart = new Chart(ctx, {
       type: 'bar',
@@ -1609,9 +1718,8 @@ window.ERPBilling = (function () {
     let creditSales = 0;
     let otherSales = 0;
 
-    const validInvoiceIds = new Set(sourceInvoices.map(invoice => invoice.id));
     payments.forEach(pay => {
-      if (!validInvoiceIds.has(pay.invoiceId) || !dateInDashboardWindow(pay.timestamp, windowRange)) return;
+      if (!dateInDashboardWindow(pay.timestamp, windowRange)) return;
       const method = BillingCore.paymentMethodGroup(pay.method || 'Efectivo');
       const amount = Number(pay.amount || 0);
 
@@ -1626,10 +1734,32 @@ window.ERPBilling = (function () {
       }
     });
 
+    refunds.forEach(refund => {
+      if (!dateInDashboardWindow(refund.timestamp, windowRange)) return;
+      const method = BillingCore.paymentMethodGroup(refund.method || 'Efectivo');
+      const amount = Number(refund.amount || 0);
+
+      if (method === 'cash') {
+        cashSales -= amount;
+      } else if (method === 'card') {
+        cardSales -= amount;
+      } else if (method === 'transfer') {
+        transferSales -= amount;
+      } else {
+        otherSales -= amount;
+      }
+    });
+
+    cashSales = BillingCore.roundMoney(cashSales);
+    cardSales = BillingCore.roundMoney(cardSales);
+    transferSales = BillingCore.roundMoney(transferSales);
+    otherSales = BillingCore.roundMoney(otherSales);
+
     sourceInvoices.forEach(inv => {
       const balance = invoiceBalance(inv);
       if (balance > 0) creditSales += balance;
     });
+    creditSales = BillingCore.roundMoney(creditSales);
 
     const cashEl = document.getElementById('db-ops-cash');
     const cardEl = document.getElementById('db-ops-card');
@@ -1654,22 +1784,66 @@ window.ERPBilling = (function () {
   function applyInvoiceFilters(mode) {
     invoiceCurrentPage = 1;
     clearTimeout(invoiceFilterTimer);
+    invoiceFilterTimer = null;
     if (mode === 'debounce') {
-      invoiceFilterTimer = setTimeout(renderInvoicesTable, 200);
+      invoiceFilterTimer = setTimeout(() => {
+        invoiceFilterTimer = null;
+        const panel = document.getElementById('panel-invoices');
+        const listTab = document.getElementById('subtab-invoices-list');
+        if (panel && !panel.classList.contains('is-active')) return;
+        if (listTab && !listTab.classList.contains('is-active')) return;
+        renderInvoicesTable({ preservePanel: true });
+      }, 200);
       return;
     }
     renderInvoicesTable();
   }
 
-  function renderInvoicesTable() {
-    switchPanel('invoices');
+  function setInvoiceStatusFilter(status) {
+    const target = status || 'all';
+    const select = document.getElementById('invoice-status-filter');
+    if (select) select.value = target;
+    document.querySelectorAll('.erp-status-pill[data-status-pill]').forEach(btn => {
+      const active = btn.getAttribute('data-status-pill') === target;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+    applyInvoiceFilters();
+  }
+
+  function resetInvoiceFilters() {
+    setVal('filter-invoice-start-date', '');
+    setVal('filter-invoice-end-date', '');
+    setVal('invoice-status-filter', 'all');
+    setVal('invoice-doctype-filter', 'all');
+    setVal('invoice-ncf-filter', 'all');
+    setVal('invoice-sort-order', 'updated-desc');
+    setVal('invoice-search', '');
+    applyInvoiceFilters();
+  }
+
+  function renderInvoicesTable(options = {}) {
+    if (!(options && options.preservePanel)) {
+      switchPanel('invoices');
+      const listTab = document.getElementById('subtab-invoices-list');
+      if (listTab && !listTab.classList.contains('is-active')) {
+        switchSubTab('invoices', 'list');
+      }
+    }
 
     const startDateVal = document.getElementById('filter-invoice-start-date')?.value || '';
     const endDateVal = document.getElementById('filter-invoice-end-date')?.value || '';
     const statusFilter = document.getElementById('invoice-status-filter')?.value || 'all';
+    const docTypeFilter = document.getElementById('invoice-doctype-filter')?.value || 'all';
     const ncfFilter = document.getElementById('invoice-ncf-filter')?.value || 'all';
     const searchVal = (document.getElementById('invoice-search')?.value || '').toLowerCase().trim();
     const sortOrder = document.getElementById('invoice-sort-order')?.value || 'updated-desc';
+
+    document.querySelectorAll('.erp-status-pill[data-status-pill]').forEach(btn => {
+      const active = btn.getAttribute('data-status-pill') === statusFilter;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
 
     // Filter array
     let filtered = invoices.filter(inv => {
@@ -1680,7 +1854,7 @@ window.ERPBilling = (function () {
           matchStatus = inv.docType === statusFilter;
         } else if (statusFilter === 'overdue') {
           const balanceValue = invoiceBalance(inv);
-          matchStatus = BillingCore.isOverdue(inv.dueDate, balanceValue);
+          matchStatus = inv.docType === 'invoice' && inv.status !== 'cancelled' && BillingCore.isOverdue(inv.dueDate, balanceValue);
         } else if (statusFilter === 'pending') {
           // Toda factura con deuda abierta, incluidas las de abono parcial.
           matchStatus = inv.docType === 'invoice' && ['pending', 'unpaid', 'partial'].includes(inv.status) && invoiceBalance(inv) > 0;
@@ -1693,7 +1867,13 @@ window.ERPBilling = (function () {
         }
       }
 
-      // 2. NCF Filter
+      // 2. Document Type Filter (independent)
+      let matchDocType = true;
+      if (docTypeFilter !== 'all') {
+        matchDocType = inv.docType === docTypeFilter;
+      }
+
+      // 3. NCF Filter
       let matchNcf = true;
       if (ncfFilter !== 'all') {
         if (ncfFilter === 'none') {
@@ -1703,7 +1883,7 @@ window.ERPBilling = (function () {
         }
       }
 
-      // 3. Date Filter
+      // 4. Date Filter
       let matchDate = true;
       let invDate = null;
       if (inv.date) {
@@ -1725,7 +1905,7 @@ window.ERPBilling = (function () {
         matchDate = false;
       }
 
-      // 4. Search Filter
+      // 5. Search Filter
       let matchSearch = true;
       if (searchVal) {
         const clientName = (inv.clientName || '').toLowerCase();
@@ -1738,7 +1918,7 @@ window.ERPBilling = (function () {
                       ncfVal.includes(searchVal);
       }
 
-      return matchStatus && matchNcf && matchDate && matchSearch;
+      return matchStatus && matchDocType && matchNcf && matchDate && matchSearch;
     });
 
     // Sort array (defaulting to modification time descending)
@@ -1768,6 +1948,23 @@ window.ERPBilling = (function () {
       return String(b.invoiceNumber || b.id || '').localeCompare(String(a.invoiceNumber || a.id || ''));
     });
 
+    // Update pre-pagination filtered summary totals
+    const summaryCount = filtered.length;
+    const summaryTotal = filtered.reduce((sum, inv) => {
+      if (statusFilter !== 'cancelled' && inv.status === 'cancelled') return sum;
+      if (isFiscalAdjustment(inv)) {
+        return ['credit_note', 'debit_note'].includes(docTypeFilter) ? sum + Number(inv.total || 0) : sum;
+      }
+      return sum + invoiceNetTotal(inv);
+    }, 0);
+    const summaryBalance = filtered.reduce((sum, inv) => {
+      if (inv.status === 'cancelled') return sum;
+      return sum + invoiceBalance(inv);
+    }, 0);
+    setText('invoices-summary-count', String(summaryCount));
+    setText('invoices-summary-total', formatMoney(BillingCore.roundMoney(summaryTotal)));
+    setText('invoices-summary-balance', formatMoney(BillingCore.roundMoney(summaryBalance)));
+
     // Pagination bounds
     const totalItems = filtered.length;
     const totalPages = Math.ceil(totalItems / invoicePageSize) || 1;
@@ -1777,10 +1974,11 @@ window.ERPBilling = (function () {
     const paginated = filtered.slice(startIdx, startIdx + invoicePageSize);
 
     const tbody = document.getElementById('invoices-table-body');
+    if (!tbody) return;
     tbody.innerHTML = '';
 
     if (paginated.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:32px;">No se encontraron facturas.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="8" class="erp-table-empty">No se encontraron facturas.</td></tr>`;
       setHTML('invoices-pagination', '');
       return;
     }
@@ -1841,7 +2039,7 @@ window.ERPBilling = (function () {
 
       if (inv.status !== 'cancelled' && inv.status !== 'converted' && inv.status !== 'credited' && !isFiscalAdjustment(inv)) {
         const canEdit = ((inv.docType === 'quote' || inv.docType === 'proforma') && !['accepted', 'converted'].includes(inv.workflowStatus)) ||
-          (inv.docType === 'invoice' && !inv.ncf && !inv.inventoryPostedAt && Number(inv.paidAmount || 0) === 0);
+          isEditableUnpostedInvoice(inv);
         if (canEdit) actionsHtml += `
           <button class="table-btn table-btn-secondary" title="Editar" data-erp-click="ERPBilling.editQuote('${escapeAttr(inv.id)}')">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 1 1 3 3L12 15l-4 1 1-4Z"/></svg>
@@ -1875,6 +2073,14 @@ window.ERPBilling = (function () {
         `;
       }
 
+      if (inv.status !== 'cancelled' && (!inv.docType || ['invoice', 'credit_note', 'debit_note'].includes(inv.docType))) {
+        actionsHtml += `
+          <button class="table-btn table-btn-secondary" title="Compartir documento" aria-label="Compartir documento" data-erp-click="ERPBillingWorkflows.openShareDialog('${escapeAttr(inv.id)}')">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 10.5 6.8-4M8.6 13.5l6.8 4"/></svg>
+          </button>
+        `;
+      }
+
       actionsHtml += `</div>`;
 
       tr.innerHTML = `
@@ -1882,8 +2088,8 @@ window.ERPBilling = (function () {
         <td>${escapeHTML(inv.clientName)}</td>
         <td>${escapeHTML(formatDate(inv.date))}</td>
         <td>${escapeHTML(formatDate(inv.dueDate))}</td>
-        <td>${inv.ncf ? escapeHTML(inv.ncf) : '<span style="color:#cbd5e1;font-size:0.8rem;">Ninguno</span>'}</td>
-        <td style="white-space:nowrap;" title="${Number(inv.creditedAmount || 0) || Number(inv.debitedAmount || 0) ? 'Total neto después de ajustes fiscales' : 'Total del documento'}">${escapeHTML(formatMoney(isFiscalAdjustment(inv) ? inv.total : invoiceNetTotal(inv)))}</td>
+        <td>${inv.ncf ? escapeHTML(inv.ncf) : '<span class="erp-muted-placeholder">Ninguno</span>'}</td>
+        <td class="erp-cell-nowrap" title="${Number(inv.creditedAmount || 0) || Number(inv.debitedAmount || 0) ? 'Total neto después de ajustes fiscales' : 'Total del documento'}">${escapeHTML(formatMoney(isFiscalAdjustment(inv) ? inv.total : invoiceNetTotal(inv)))}</td>
         <td>${statusBadge}</td>
         <td>${actionsHtml}</td>
       `;
@@ -1903,7 +2109,7 @@ window.ERPBilling = (function () {
     
     div.innerHTML = `
       <button class="pagination-btn" id="btn-page-prev" ${invoiceCurrentPage === 1 ? 'disabled' : ''}>Anterior</button>
-      <span style="font-size: 0.85rem; font-weight: 500; color:var(--text-muted);">Pág. ${invoiceCurrentPage} de ${totalPages}</span>
+      <span class="erp-pagination-meta">Pág. ${invoiceCurrentPage} de ${totalPages}</span>
       <button class="pagination-btn" id="btn-page-next" ${invoiceCurrentPage === totalPages ? 'disabled' : ''}>Siguiente</button>
       ${hasMoreInvoiceHistory || hasMorePaymentHistory ? '<button class="pagination-btn pagination-load-more" id="btn-load-more-invoices" type="button">Cargar historial anterior</button>' : ''}
     `;
@@ -1995,21 +2201,50 @@ window.ERPBilling = (function () {
 
   // Reset form and view Create Panel
   function openNewInvoiceForm() {
-    clearInvoiceForm();
-    switchPanel('invoices');
-    switchSubTab('invoices', 'form');
-    
-    const titleEl = document.getElementById('invoice-form-title');
-    if (titleEl) titleEl.textContent = 'Crear Nueva Factura';
+    const prevInitializing = isInitializingForm;
+    isInitializingForm = true;
+    try {
+      clearInvoiceForm();
+      switchPanel('invoices');
+      switchSubTab('invoices', 'form');
 
-    const submitBtn = document.querySelector('#invoice-editor-form button[type="submit"]');
-    if (submitBtn) submitBtn.textContent = 'Guardar Factura';
+      const titleEl = document.getElementById('invoice-form-title');
+      if (titleEl) titleEl.textContent = 'Crear Nueva Factura';
 
-    if (window.ERPBillingWorkflows && typeof window.ERPBillingWorkflows.checkDraftBanner === 'function') {
-      window.ERPBillingWorkflows.checkDraftBanner();
-    } else if (window.ERPBillingWorkflows && typeof window.ERPBillingWorkflows.loadLatestDraft === 'function') {
-      window.ERPBillingWorkflows.loadLatestDraft();
+      const submitBtn = document.querySelector('#invoice-editor-form button[type="submit"]');
+      if (submitBtn) submitBtn.textContent = 'Guardar Factura';
+    } finally {
+      isInitializingForm = prevInitializing;
     }
+  }
+
+  function resolvePaymentTermDays(terms) {
+    const normalized = String(terms || '').trim().toLowerCase();
+    if (normalized === 'contado' || normalized === 'al contado') return 0;
+    const match = normalized.match(/(\d+)\s*d[ií]as?/i);
+    return match ? Number(match[1]) : null;
+  }
+
+  function addDaysToIsoDate(isoDate, days) {
+    const base = BillingCore.parseDateOnly(isoDate) || new Date();
+    const target = new Date(base.getFullYear(), base.getMonth(), base.getDate() + days);
+    return BillingCore.toLocalDateInput(target);
+  }
+
+  function recalculateDueDateFromTerms(termsOverride) {
+    const terms = termsOverride !== undefined ? termsOverride : getVal('form-invoice-payment-terms');
+    const days = resolvePaymentTermDays(terms);
+    if (days === null) return;
+    const issueDate = getVal('form-invoice-date') || BillingCore.toLocalDateInput();
+    setVal('form-invoice-due-date', addDaysToIsoDate(issueDate, days));
+  }
+
+  function handlePaymentTermsChange(terms) {
+    recalculateDueDateFromTerms(terms);
+  }
+
+  function handleInvoiceDateChange() {
+    recalculateDueDateFromTerms();
   }
 
   function handleDocTypeChange(val) {
@@ -2018,21 +2253,44 @@ window.ERPBilling = (function () {
     const docNotes = document.getElementById('form-invoice-doc-notes');
 
     if (val === 'quote' || val === 'proforma') {
-      ncfTypeSelect.value = 'none';
-      ncfTypeSelect.setAttribute('disabled', 'true');
-      ncfInput.value = '';
-      ncfInput.setAttribute('readonly', 'true');
+      if (ncfTypeSelect) {
+        ncfTypeSelect.value = 'none';
+        ncfTypeSelect.disabled = true;
+        ncfTypeSelect.setAttribute('disabled', 'true');
+      }
+      if (ncfInput) {
+        ncfInput.value = '';
+        ncfInput.readOnly = true;
+        ncfInput.setAttribute('readonly', 'true');
+      }
       if (docNotes) {
         docNotes.innerHTML = val === 'quote'
           ? '📝 <strong>Modo Cotización:</strong> No se generan NCFs ni se afecta la contabilidad de ingresos reales.'
           : '📄 <strong>Modo Factura Proforma:</strong> Borrador formalizado sin validez fiscal ni NCF. Útil previo a emitir la factura final.';
       }
+    } else if (isEditingExistingInvoiceForm(val)) {
+      if (ncfTypeSelect) {
+        ncfTypeSelect.value = 'none';
+        ncfTypeSelect.disabled = true;
+        ncfTypeSelect.setAttribute('disabled', 'true');
+      }
+      if (ncfInput) {
+        ncfInput.value = '';
+        ncfInput.readOnly = true;
+        ncfInput.setAttribute('readonly', 'true');
+      }
+      if (docNotes) {
+        docNotes.innerHTML = '📝 <strong>Edición de Factura sin NCF:</strong> No se puede asignar un comprobante fiscal (NCF) al editar una factura existente.';
+      }
     } else {
-      ncfTypeSelect.removeAttribute('disabled');
+      if (ncfTypeSelect) {
+        ncfTypeSelect.disabled = false;
+        ncfTypeSelect.removeAttribute('disabled');
+      }
       if (docNotes) {
         docNotes.innerHTML = 'Crea facturas comerciales estándar o presupuestos informativos para tus clientes.';
       }
-      handleNcfTypeChange(ncfTypeSelect.value);
+      if (ncfTypeSelect) handleNcfTypeChange(ncfTypeSelect.value);
     }
   }
 
@@ -2048,17 +2306,34 @@ window.ERPBilling = (function () {
 
     let rowTaxAmount = 0.00;
     let overrideStr = 'false';
-    let taxPercent = settings ? Number(settings.defaultTax) : 18;
+    let taxPercent = getDefaultTaxRate();
+    let explicitAmountMode = false;
     if (itemData) {
+      const explicitTaxMode = itemData.taxMode || itemData.taxType;
+      explicitAmountMode = explicitTaxMode === 'amount';
       const normalizedItem = {
         ...itemData,
         taxRate: itemData.taxRate != null ? itemData.taxRate : itemData.itbisRate,
-        taxMode: itemData.taxMode || itemData.taxType
+        taxMode: explicitTaxMode
       };
       const resolvedTax = BillingCore.resolveLineTax(normalizedItem);
       rowTaxAmount = resolvedTax.amount;
       overrideStr = resolvedTax.mode === 'amount' ? 'true' : 'false';
       taxPercent = resolvedTax.rate;
+    }
+
+    const roundedPercent = Math.round(Number(taxPercent) * 100) / 100;
+    let selectedRateValue = '18';
+    if (explicitAmountMode || (overrideStr === 'true' && (rowTaxAmount > 0 || !Number.isFinite(roundedPercent)) && ![0, 16, 18].includes(roundedPercent))) {
+      selectedRateValue = 'custom';
+    } else if (roundedPercent === 0) {
+      selectedRateValue = '0';
+    } else if (roundedPercent === 16) {
+      selectedRateValue = '16';
+    } else if (roundedPercent === 18) {
+      selectedRateValue = '18';
+    } else {
+      selectedRateValue = 'custom';
     }
 
     const prodId = escapeAttr(String(itemData ? (itemData.productId || itemData.code || 'custom') : 'custom'));
@@ -2082,7 +2357,7 @@ window.ERPBilling = (function () {
     const formattedLineTotal = `RD$ ${lineTotal.toLocaleString('es-DO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
     tr.innerHTML = `
-      <td>
+      <td data-label="Concepto / Producto *">
         <div class="autocomplete-wrapper" style="position:relative; margin-bottom:4px;">
           <input type="text" class="form-input row-product-search" maxlength="250" placeholder="Escribe para buscar..." data-erp-input="ERPBilling.searchRowProductAutocomplete(this, '${rowId}')" value="${prodDesc}" required autocomplete="off" />
           <input type="hidden" class="row-product-id" value="${prodId}" />
@@ -2090,21 +2365,29 @@ window.ERPBilling = (function () {
           <div class="autocomplete-dropdown row-autocomplete-list" style="display:none; position:absolute; left:0; right:0; z-index:100; max-height:200px; overflow-y:auto; background:var(--card-bg); border:1px solid var(--border-color); border-radius:8px;"></div>
         </div>
       </td>
-      <td>
+      <td data-label="Precio Unitario (RD$) *">
         <input type="number" class="form-input row-price" step="0.01" min="0" max="999999999" value="${priceVal}" required data-erp-input="ERPBilling.handleRowPriceQtyChange(this)" />
       </td>
-      <td>
+      <td data-label="Cant. *">
         <!-- Security contract: class="form-input row-qty" min="1" max="999999" -->
         <input type="number" class="form-input row-qty" min="0.001" step="any" max="999999" value="${qtyVal}" required data-erp-input="ERPBilling.handleRowPriceQtyChange(this)" />
       </td>
-      <td>
+      <td data-label="Tasa ITBIS">
+        <select class="form-input row-tax-rate" aria-label="Tasa ITBIS" data-erp-change="ERPBilling.handleRowTaxRateChange(this)">
+          <option value="18"${selectedRateValue === '18' ? ' selected' : ''}>18%</option>
+          <option value="16"${selectedRateValue === '16' ? ' selected' : ''}>16%</option>
+          <option value="0"${selectedRateValue === '0' ? ' selected' : ''}>0% Exento</option>
+          <option value="custom"${selectedRateValue === 'custom' ? ' selected' : ''} hidden>Manual</option>
+        </select>
+      </td>
+      <td data-label="ITBIS (RD$)">
         <input type="number" class="form-input row-tax" step="0.01" min="0" max="999999999" value="${rowTaxAmount.toFixed(2)}" data-erp-input="ERPBilling.handleRowTaxChange(this)" data-override="${overrideStr}" data-percent="${taxPercent}" />
       </td>
-      <td>
+      <td data-label="Desc. (%)">
         <input type="number" class="form-input row-discount" min="0" max="100" value="${discVal}" data-erp-input="ERPBilling.handleRowPriceQtyChange(this)" style="text-align: right;" />
       </td>
-      <td style="text-align:right; font-weight:600; padding-right:10px;" class="row-total">${formattedLineTotal}</td>
-      <td>
+      <td data-label="Total" style="text-align:right; font-weight:600; padding-right:10px;" class="row-total">${formattedLineTotal}</td>
+      <td data-label="Acción">
         <button type="button" class="table-btn table-btn-danger" title="Quitar Fila" data-erp-click="ERPBilling.deleteInvoiceFormItemRow('${rowId}')">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
         </button>
@@ -2149,12 +2432,10 @@ window.ERPBilling = (function () {
       return;
     }
 
-    const allProds = isPanitas
-      ? products.map(p => ({ ...p, _src: 'panitas' }))
-      : [].concat(
-          creaticosProducts.map(p => ({ ...p, _src: 'creaticos' })),
-          futunetProducts.map(p => ({ ...p, _src: 'futunet' }))
-        );
+    const allProds = [].concat(
+      creaticosProducts.map(p => ({ ...p, _src: 'creaticos' })),
+      futunetProducts.map(p => ({ ...p, _src: 'futunet' }))
+    );
 
     const seen = new Set();
     const uniqueProds = allProds.filter(p => {
@@ -2190,7 +2471,7 @@ window.ERPBilling = (function () {
 
       const pName = p.name || p.title || '';
       const pPrice = isNaN(Number(p.price)) ? 0 : Number(p.price);
-      const srcLabel = p._src === 'creaticos' ? 'Creaticos' : (p._src === 'panitas' ? 'Los Panitas' : 'Futunet');
+      const srcLabel = p._src === 'creaticos' ? 'Creaticos' : 'Futunet';
       const codeLabel = p.sku ? ` [SKU: ${p.sku}]` : '';
 
       item.textContent = `${pName} (${formatMoney(pPrice)}) - ${srcLabel}${codeLabel}`;
@@ -2206,16 +2487,27 @@ window.ERPBilling = (function () {
         if (priceInput) priceInput.value = pPrice.toFixed(2);
         if (costInput) costInput.value = p.cost != null && Number.isFinite(Number(p.cost)) ? Number(p.cost).toFixed(2) : '';
         if (taxInput) {
-          const productTaxPercent = (p.tax !== undefined) ? Number(p.tax) : 18;
-          const rawQty = Number(tr.querySelector('.row-qty')?.value);
-          const qty = Number.isFinite(rawQty) ? Math.max(0, Math.min(999999, rawQty)) : 1;
-          taxInput.value = (pPrice * qty * (productTaxPercent / 100)).toFixed(2);
+          const rawTax = (p.tax !== undefined && p.tax !== null && p.tax !== '') ? Number(p.tax) : NaN;
+          const productTaxPercent = Number.isFinite(rawTax) ? rawTax : getDefaultTaxRate();
           taxInput.dataset.override = 'false';
           taxInput.dataset.percent = String(productTaxPercent);
+          delete taxInput.dataset.prevPercent;
+        }
+        const rateSelect = tr.querySelector('.row-tax-rate');
+        if (rateSelect && taxInput) {
+          const rateKey = String(taxInput.dataset.percent);
+          rateSelect.value = ['0', '16', '18'].includes(rateKey) ? rateKey : 'custom';
         }
 
         listEl.style.display = 'none';
-        calculateInvoiceFormTotals();
+        if (priceInput) {
+          handleRowPriceQtyChange(priceInput);
+        } else {
+          calculateInvoiceFormTotals();
+        }
+        if (window.ERPBillingWorkflows && typeof window.ERPBillingWorkflows.scheduleDraftSave === 'function') {
+          window.ERPBillingWorkflows.scheduleDraftSave();
+        }
       });
       listEl.appendChild(item);
     });
@@ -2262,6 +2554,19 @@ window.ERPBilling = (function () {
     listEl.appendChild(createItem);
   }
 
+  function resolveRowTaxRate(tr) {
+    const taxInput = tr ? tr.querySelector('.row-tax') : null;
+    const storedPercent = taxInput && taxInput.dataset ? taxInput.dataset.percent : undefined;
+    if (storedPercent !== undefined && storedPercent !== '' && Number.isFinite(Number(storedPercent))) {
+      return Number(storedPercent);
+    }
+    const rateSelect = tr ? tr.querySelector('.row-tax-rate') : null;
+    if (rateSelect && rateSelect.value !== 'custom' && rateSelect.value !== '' && Number.isFinite(Number(rateSelect.value))) {
+      return Number(rateSelect.value);
+    }
+    return 0;
+  }
+
   // Calculate Subtotal, Taxes, and Totals inside creation form
   function calculateInvoiceFormTotals() {
     const tbody = document.getElementById('invoice-form-items-body');
@@ -2285,7 +2590,7 @@ window.ERPBilling = (function () {
         unitCost: tr.querySelector('.row-cost')?.value || '',
         tax: lineItbis,
         taxMode: taxInput && taxInput.dataset.override === 'true' ? 'amount' : 'rate',
-        taxRate: taxInput ? Number(taxInput.dataset.percent) || 0 : 0
+        taxRate: resolveRowTaxRate(tr)
       });
     });
 
@@ -2318,6 +2623,7 @@ window.ERPBilling = (function () {
   // Client Auto-Complete Dropdown Search
   function searchClientAutocomplete(val) {
     const dropdown = document.getElementById('client-autocomplete-dropdown');
+    if (!dropdown) return;
     dropdown.innerHTML = '';
 
     if (!val) {
@@ -2327,8 +2633,8 @@ window.ERPBilling = (function () {
 
     const cleanVal = val.replace(/[^0-9]/g, '');
     const filtered = clients.filter(c => {
-      const matchName = c.name.toLowerCase().includes(val.toLowerCase());
-      const matchRnc = c.rnc && c.rnc.replace(/[^0-9]/g, '').includes(cleanVal);
+      const matchName = String(c.name || '').toLowerCase().includes(val.toLowerCase());
+      const matchRnc = c.rnc && String(c.rnc).replace(/[^0-9]/g, '').includes(cleanVal);
       return matchName || (cleanVal.length > 0 && matchRnc);
     });
     
@@ -2382,15 +2688,33 @@ window.ERPBilling = (function () {
     dropdown.style.display = 'block';
   }
   function handleNcfTypeChange(type) {
+    const ncfTypeSelect = document.getElementById('form-invoice-ncf-type');
     const ncfInput = document.getElementById('form-invoice-ncf');
+    if (isEditingExistingInvoiceForm(getVal('form-invoice-doc-type'))) {
+      if (ncfTypeSelect) {
+        ncfTypeSelect.value = 'none';
+        ncfTypeSelect.disabled = true;
+        ncfTypeSelect.setAttribute('disabled', 'true');
+      }
+      if (ncfInput) {
+        ncfInput.value = '';
+        ncfInput.readOnly = true;
+        ncfInput.setAttribute('readonly', 'true');
+      }
+      return;
+    }
+    if (!ncfInput) return;
     if (type === 'none') {
       ncfInput.value = '';
+      ncfInput.readOnly = true;
       ncfInput.setAttribute('readonly', 'true');
     } else if (type === 'manual') {
       ncfInput.value = '';
+      ncfInput.readOnly = false;
       ncfInput.removeAttribute('readonly');
       ncfInput.focus();
     } else if (NCF_FIELDS[type]) {
+      ncfInput.readOnly = true;
       ncfInput.setAttribute('readonly', 'true');
       try {
         const range = BillingCore.assertNcfRangeAvailable(settings, type, BillingCore.toLocalDateInput());
@@ -2452,6 +2776,17 @@ window.ERPBilling = (function () {
     }
     if (dueDate < date) {
       showToast('La fecha de vencimiento no puede ser anterior a la fecha de emisión.', 'danger');
+      return;
+    }
+    const existingDocForNcfCheck = editingInvoiceId ? invoices.find(i => i.id === editingInvoiceId) : null;
+    const isEditingInvoiceDoc = Boolean(
+      editingInvoiceId &&
+      (existingDocForNcfCheck
+        ? (existingDocForNcfCheck.docType || existingDocForNcfCheck.type) === 'invoice'
+        : docType === 'invoice')
+    );
+    if (isEditingInvoiceDoc && (ncfType !== 'none' || ncf)) {
+      showToast('No se puede asignar NCF al editar una factura existente.', 'danger');
       return;
     }
     if (docType === 'invoice' && ncfType === 'manual' && !BillingCore.isValidNcf(ncf, { allowElectronic: false })) {
@@ -2517,7 +2852,7 @@ window.ERPBilling = (function () {
         qty: qty,
         tax: lineTax,
         taxMode: tr.querySelector('.row-tax')?.dataset?.override === 'true' ? 'amount' : 'rate',
-        taxRate: Number(tr.querySelector('.row-tax')?.dataset?.percent) || 0,
+        taxRate: resolveRowTaxRate(tr),
         discount: discountPct,
         unitCost,
         total: lineSub - lineDiscount + lineTax
@@ -2561,6 +2896,9 @@ window.ERPBilling = (function () {
       return;
     }
     
+    const paymentTermsEl = document.getElementById('form-invoice-payment-terms');
+    const paymentTerms = paymentTermsEl ? sanitizeErpInput(paymentTermsEl.value, 50) : 'Contado';
+
     // Generate document ID number
     let invoiceNum = '';
     let status = 'pending';
@@ -2580,8 +2918,16 @@ window.ERPBilling = (function () {
           showToast('Una cotización aceptada o convertida está bloqueada. Duplica el documento para crear una nueva versión comercial.', 'warning');
           return;
         }
-        if (originalDoc.docType === 'invoice' && (originalDoc.inventoryPostedAt || originalDoc.ncf || Number(originalDoc.paidAmount || 0) > 0)) {
-          showToast('Una factura contabilizada en inventario, fiscal o con cobros no puede editarse. Debe anularse mediante el proceso correspondiente.', 'danger');
+        if (origDocType === 'invoice' && !isEditableUnpostedInvoice(originalDoc)) {
+          showToast('Una factura contabilizada en inventario, fiscal, heredada, con ajustes o con cobros no puede editarse. Debe anularse mediante el proceso correspondiente.', 'danger');
+          return;
+        }
+        if (origDocType === 'invoice' && (ncfType !== 'none' || ncf)) {
+          showToast('No se puede asignar NCF al editar una factura existente.', 'danger');
+          return;
+        }
+        if (origDocType === 'invoice' && aggregateInventoryItems(items).length > 0) {
+          showToast('No se pueden agregar artículos de catálogo con inventario al editar una factura. Crea una nueva factura.', 'danger');
           return;
         }
         paidAmount = originalDoc.paidAmount || 0;
@@ -2589,6 +2935,8 @@ window.ERPBilling = (function () {
         if (docType !== 'quote' && docType !== 'proforma') {
           if (paidAmount >= grandTotal) {
             status = 'paid';
+          } else if (paidAmount === 0 && grandTotal > 0 && (originalDoc.status === 'unpaid' || BillingCore.isCreditTerms(paymentTerms))) {
+            status = 'unpaid';
           } else {
             status = 'pending';
           }
@@ -2612,9 +2960,6 @@ window.ERPBilling = (function () {
     }
 
     // Document Data
-    const paymentTermsEl = document.getElementById('form-invoice-payment-terms');
-    const paymentTerms = paymentTermsEl ? sanitizeErpInput(paymentTermsEl.value, 50) : 'Contado';
-
     const invoiceNotesEl = document.getElementById('form-invoice-notes');
     const invoiceNotes = invoiceNotesEl ? sanitizeErpInput(invoiceNotesEl.value, 1000) : '';
 
@@ -2745,6 +3090,7 @@ window.ERPBilling = (function () {
         }
 
         invoiceData.invoiceNumber = freshInvoiceNum;
+        invoiceData.number = freshInvoiceNum;
         invoiceData.ncf = (docType === 'quote' || docType === 'proforma') ? '' : freshNcf;
         invoiceData.createdBy = currentUser.uid;
         invoiceData.createdAt = firebase.firestore.FieldValue.serverTimestamp();
@@ -3001,15 +3347,19 @@ window.ERPBilling = (function () {
     const limit = document.getElementById('fiscal-adjustment-limit');
     const remainingCredit = Math.max(0, invoiceNetTotal(invoice));
     if (type === 'credit_note') {
-      options.style.display = 'block';
-      amountInput.max = remainingCredit.toFixed(2);
-      if (Number(amountInput.value) > remainingCredit || Number(amountInput.value) <= 0) amountInput.value = remainingCredit.toFixed(2);
-      limit.textContent = `Máximo disponible para acreditar: ${formatMoney(remainingCredit)}.`;
+      if (options) options.style.display = 'block';
+      if (amountInput) {
+        amountInput.max = remainingCredit.toFixed(2);
+        if (Number(amountInput.value) > remainingCredit || Number(amountInput.value) <= 0) amountInput.value = remainingCredit.toFixed(2);
+      }
+      if (limit) limit.textContent = `Máximo disponible para acreditar: ${formatMoney(remainingCredit)}.`;
     } else {
-      options.style.display = 'none';
-      amountInput.removeAttribute('max');
-      if (Number(amountInput.value) <= 0) amountInput.value = '0.00';
-      limit.textContent = 'El monto incrementará el balance de la factura original.';
+      if (options) options.style.display = 'none';
+      if (amountInput) {
+        amountInput.removeAttribute('max');
+        if (Number(amountInput.value) <= 0) amountInput.value = '0.00';
+      }
+      if (limit) limit.textContent = 'El monto incrementará el balance de la factura original.';
     }
   }
 
@@ -3033,7 +3383,7 @@ window.ERPBilling = (function () {
       ? getVal('fiscal-adjustment-resolution')
       : 'additional_charge';
     const refundMethod = getVal('fiscal-refund-method');
-    const requestedRestock = type === 'credit_note' && document.getElementById('fiscal-adjustment-restock').checked;
+    const requestedRestock = type === 'credit_note' && Boolean(document.getElementById('fiscal-adjustment-restock')?.checked);
     if (!['credit_note', 'debit_note'].includes(type) || !date || !reason || amount <= 0) {
       showToast('Completa correctamente el tipo, fecha, monto y motivo.', 'danger');
       return;
@@ -3248,10 +3598,33 @@ window.ERPBilling = (function () {
     }
   }
 
+  function resolveInvoiceRecord(id) {
+    if (!id) return null;
+    return invoices.find(i => i.id === id) || (lastViewedInvoice && lastViewedInvoice.id === id ? lastViewedInvoice : null);
+  }
+
   // ─── INVOICE DETAIL VIEW & PRINT ───
-  async function viewInvoice(invoiceId) {
-    const inv = invoices.find(i => i.id === invoiceId);
-    if (!inv) return;
+  async function viewInvoice(invoiceId, options = {}) {
+    let inv = invoices.find(i => i.id === invoiceId);
+    if (!inv && options && options.invoice && (!invoiceId || options.invoice.id === invoiceId)) {
+      inv = options.invoice;
+    }
+    if (!inv && invoiceId && typeof getDB === 'function') {
+      try {
+        const db = getDB();
+        if (db) {
+          const snap = await db.collection(collectionInvoices).doc(invoiceId).get();
+          if (snap.exists) inv = { id: snap.id, ...snap.data() };
+        }
+      } catch (err) {
+        console.warn('Unable to load invoice for view:', err);
+      }
+    }
+    if (!inv) return false;
+
+    lastViewedInvoice = inv;
+    currentViewedInvoiceId = inv.id;
+    openedViewedFromPos = Boolean(options && options.fromPos);
 
     switchPanel('invoice-view');
 
@@ -3325,39 +3698,48 @@ window.ERPBilling = (function () {
     setText('view-invoice-date', formatDate(inv.date));
     setText('view-invoice-due-date', formatDate(inv.dueDate));
     setText('view-invoice-ncf', inv.ncf || 'Sin Comprobante');
+    const modifiedNcfRow = document.getElementById('view-invoice-modified-ncf-row');
+    const modifiedNcfVal = document.getElementById('view-invoice-modified-ncf');
+    if (modifiedNcfRow) {
+      const showModifiedNcf = isFiscalAdjustment(inv) && Boolean(inv.modifiedNcf);
+      modifiedNcfRow.hidden = !showModifiedNcf;
+      if (modifiedNcfVal) modifiedNcfVal.textContent = showModifiedNcf ? inv.modifiedNcf : '';
+    }
 
     // Badge status
     const statusEl = document.getElementById('view-invoice-status');
-    statusEl.className = 'admin-badge';
-    statusEl.removeAttribute('style');
+    if (statusEl) {
+      statusEl.className = 'admin-badge';
+      statusEl.removeAttribute('style');
 
-    if (inv.docType === 'credit_note') {
-      statusEl.classList.add('badge-credit');
-      statusEl.textContent = 'Nota de crédito';
-    } else if (inv.docType === 'debit_note') {
-      statusEl.classList.add('badge-partial');
-      statusEl.textContent = 'Nota de débito';
-    } else if (inv.status === 'converted') {
-      statusEl.classList.add('badge-converted');
-      statusEl.textContent = 'Convertida';
-    } else if (inv.docType === 'quote') {
-      const workflow = BillingCore.quoteWorkflowMeta(inv.workflowStatus, inv.validUntil || inv.dueDate);
-      statusEl.classList.add('commercial-status', `is-${workflow.tone}`);
-      statusEl.textContent = workflow.label;
-    } else if (inv.docType === 'proforma') {
-      const workflow = BillingCore.quoteWorkflowMeta(inv.workflowStatus, inv.validUntil || inv.dueDate);
-      statusEl.classList.add('commercial-status', `is-${workflow.tone}`);
-      statusEl.textContent = workflow.label;
-    } else if (inv.status === 'paid') {
-      statusEl.classList.add('badge-paid');
-      statusEl.textContent = 'Pagada';
-    } else if (inv.status === 'pending' || inv.status === 'partial' || inv.status === 'unpaid') {
-      const overdue = BillingCore.isOverdue(inv.dueDate, invoiceBalance(inv));
-      statusEl.classList.add(overdue ? 'badge-overdue' : (inv.status === 'partial' ? 'badge-partial' : (inv.status === 'unpaid' ? 'badge-credit' : 'badge-pending')));
-      statusEl.textContent = overdue ? 'Vencida' : (inv.status === 'partial' ? 'Abono parcial' : (inv.status === 'unpaid' ? 'A crédito' : 'Pendiente'));
-    } else if (inv.status === 'cancelled') {
-      statusEl.classList.add('badge-cancelled');
-      statusEl.textContent = 'Anulada';
+      if (inv.docType === 'credit_note') {
+        statusEl.classList.add('badge-credit');
+        statusEl.textContent = 'Nota de crédito';
+      } else if (inv.docType === 'debit_note') {
+        statusEl.classList.add('badge-partial');
+        statusEl.textContent = 'Nota de débito';
+      } else if (inv.status === 'converted') {
+        statusEl.classList.add('badge-converted');
+        statusEl.textContent = 'Convertida';
+      } else if (inv.docType === 'quote') {
+        const workflow = BillingCore.quoteWorkflowMeta(inv.workflowStatus, inv.validUntil || inv.dueDate);
+        statusEl.classList.add('commercial-status', `is-${workflow.tone}`);
+        statusEl.textContent = workflow.label;
+      } else if (inv.docType === 'proforma') {
+        const workflow = BillingCore.quoteWorkflowMeta(inv.workflowStatus, inv.validUntil || inv.dueDate);
+        statusEl.classList.add('commercial-status', `is-${workflow.tone}`);
+        statusEl.textContent = workflow.label;
+      } else if (inv.status === 'paid') {
+        statusEl.classList.add('badge-paid');
+        statusEl.textContent = 'Pagada';
+      } else if (inv.status === 'pending' || inv.status === 'partial' || inv.status === 'unpaid') {
+        const overdue = BillingCore.isOverdue(inv.dueDate, invoiceBalance(inv));
+        statusEl.classList.add(overdue ? 'badge-overdue' : (inv.status === 'partial' ? 'badge-partial' : (inv.status === 'unpaid' ? 'badge-credit' : 'badge-pending')));
+        statusEl.textContent = overdue ? 'Vencida' : (inv.status === 'partial' ? 'Abono parcial' : (inv.status === 'unpaid' ? 'A crédito' : 'Pendiente'));
+      } else if (inv.status === 'cancelled') {
+        statusEl.classList.add('badge-cancelled');
+        statusEl.textContent = 'Anulada';
+      }
     }
 
     // Client details
@@ -3369,39 +3751,56 @@ window.ERPBilling = (function () {
 
     // Populate items preview table
     const itemsTbody = document.getElementById('view-invoice-items-body');
-    itemsTbody.innerHTML = '';
-    
-    inv.items.forEach(line => {
-      const price = Number(line.price) || 0;
-      const qty = Number(line.qty) || 1;
-      const lineTaxAmount = line.taxAfterGlobalDiscount !== undefined
-        ? Number(line.taxAfterGlobalDiscount)
-        : BillingCore.resolveLineTax(line).amount;
+    if (itemsTbody) {
+      itemsTbody.innerHTML = '';
+      (Array.isArray(inv.items) ? inv.items : []).forEach(line => {
+        const price = Number(line.price) || 0;
+        const qty = Number(line.qty) || 1;
+        const lineTaxAmount = line.taxAfterGlobalDiscount !== undefined
+          ? Number(line.taxAfterGlobalDiscount)
+          : BillingCore.resolveLineTax(line).amount;
 
-      const lineDiscountPct = line.discount || 0;
-      const lineDiscountStr = lineDiscountPct > 0 ? `${lineDiscountPct}%` : '—';
+        const lineDiscountPct = line.discount || 0;
+        const lineDiscountStr = lineDiscountPct > 0 ? `${lineDiscountPct}%` : '—';
 
-      const tr = document.createElement('tr');
-      tr.innerHTML = `
-        <td>${escapeHTML(line.description)}</td>
-        <td style="text-align:right;">${escapeHTML(formatMoney(price))}</td>
-        <td style="text-align:center;">${escapeHTML(qty)}</td>
-        <td style="text-align:right;">${escapeHTML(formatMoney(lineTaxAmount))}</td>
-        <td style="text-align:center;">${escapeHTML(lineDiscountStr)}</td>
-        <td style="text-align:right;">${escapeHTML(formatMoney(line.total))}</td>
-      `;
-      itemsTbody.appendChild(tr);
-    });
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+          <td>${escapeHTML(line.description)}</td>
+          <td style="text-align:right;">${escapeHTML(formatMoney(price))}</td>
+          <td style="text-align:center;">${escapeHTML(qty)}</td>
+          <td style="text-align:right;">${escapeHTML(formatMoney(lineTaxAmount))}</td>
+          <td style="text-align:center;">${escapeHTML(lineDiscountStr)}</td>
+          <td style="text-align:right;">${escapeHTML(formatMoney(line.total))}</td>
+        `;
+        itemsTbody.appendChild(tr);
+      });
+    }
 
     // Populate mathematical totals
     const balance = invoiceBalance(inv);
     const discountAmount = inv.discountAmount || 0;
+    const debitedAmount = BillingCore.roundMoney(Number(inv.debitedAmount || 0));
+    const creditedAmount = BillingCore.roundMoney(Number(inv.creditedAmount || 0));
+    const netTotal = invoiceNetTotal(inv);
+    const effectivePaid = typeof BillingCore.invoiceEffectivePaid === 'function'
+      ? BillingCore.invoiceEffectivePaid(inv)
+      : Math.max(0, BillingCore.roundMoney(Number(inv.paidAmount || 0) - Number(inv.refundedAmount || 0)));
 
     setText('view-summary-subtotal', formatMoney(inv.subtotal));
     setText('view-summary-discount', formatMoney(discountAmount));
     setText('view-summary-itbis', formatMoney(inv.itbis));
     setText('view-summary-total', formatMoney(inv.total));
-    setText('view-summary-paid', formatMoney(Math.max(0, Number(inv.paidAmount || 0) - Number(inv.refundedAmount || 0))));
+    const hasAdjustments = !isFiscalAdjustment(inv) && (debitedAmount > 0 || creditedAmount > 0);
+    const debitRow = document.getElementById('view-summary-debit-row');
+    const creditRow = document.getElementById('view-summary-credit-row');
+    const netRow = document.getElementById('view-summary-net-row');
+    if (debitRow) debitRow.hidden = !(hasAdjustments && debitedAmount > 0);
+    if (creditRow) creditRow.hidden = !(hasAdjustments && creditedAmount > 0);
+    if (netRow) netRow.hidden = !hasAdjustments;
+    setText('view-summary-debit', formatMoney(debitedAmount));
+    setText('view-summary-credit', formatMoney(creditedAmount));
+    setText('view-summary-net', formatMoney(netTotal));
+    setText('view-summary-paid', formatMoney(effectivePaid));
     setText('view-summary-balance', formatMoney(balance));
 
     // Populate payment terms and notes
@@ -3413,17 +3812,19 @@ window.ERPBilling = (function () {
 
     // Populate payment logs
     const paymentList = document.getElementById('view-invoice-payments-body');
-    paymentList.innerHTML = '';
+    if (paymentList) {
+      paymentList.innerHTML = '';
 
-    const invPayments = payments.filter(p => p.invoiceId === invoiceId);
-    if (invPayments.length === 0) {
-      paymentList.innerHTML = '<li>No hay cobros registrados para esta factura.</li>';
-    } else {
-      invPayments.forEach(p => {
-        const li = document.createElement('li');
-        li.innerHTML = `<strong>${formatDate(p.timestamp)}</strong>: ${formatMoney(p.amount)} vía ${escapeHTML(p.method)} ${p.notes ? `(${escapeHTML(p.notes)})` : ''}`;
-        paymentList.appendChild(li);
-      });
+      const invPayments = payments.filter(p => p.invoiceId === invoiceId);
+      if (invPayments.length === 0) {
+        paymentList.innerHTML = '<li>No hay cobros registrados para esta factura.</li>';
+      } else {
+        invPayments.forEach(p => {
+          const li = document.createElement('li');
+          li.innerHTML = `<strong>${formatDate(p.timestamp)}</strong>: ${formatMoney(p.amount)} vía ${escapeHTML(p.method)} ${p.notes ? `(${escapeHTML(p.notes)})` : ''}`;
+          paymentList.appendChild(li);
+        });
+      }
     }
 
     // Set Payment and Convert Buttons Actions
@@ -3453,7 +3854,7 @@ window.ERPBilling = (function () {
     }
     
     if (inv.docType === 'quote' || inv.docType === 'proforma') {
-      payBtn.style.display = 'none';
+      if (payBtn) payBtn.style.display = 'none';
       if (convertBtn && inv.status !== 'cancelled' && inv.status !== 'converted' && !inv.convertedTo) {
         convertBtn.style.display = 'inline-flex';
         convertBtn.setAttribute('data-quote-id', inv.id);
@@ -3462,19 +3863,111 @@ window.ERPBilling = (function () {
       }
     } else {
       if (convertBtn) convertBtn.style.display = 'none';
-      if (inv.status !== 'cancelled' && balance > 0) {
-        payBtn.style.display = 'inline-flex';
-        // Pass data values to modal trigger
-        payBtn.setAttribute('data-inv-id', inv.id);
-        payBtn.setAttribute('data-inv-total', inv.total);
-        payBtn.setAttribute('data-inv-paid', inv.paidAmount);
-        payBtn.setAttribute('data-inv-balance', balance);
+      if (payBtn) {
+        if (inv.status !== 'cancelled' && balance > 0) {
+          payBtn.style.display = 'inline-flex';
+          // Pass data values to modal trigger
+          payBtn.setAttribute('data-inv-id', inv.id);
+          payBtn.setAttribute('data-inv-total', netTotal);
+          payBtn.setAttribute('data-inv-paid', effectivePaid);
+          payBtn.setAttribute('data-inv-balance', balance);
+        } else {
+          payBtn.style.display = 'none';
+        }
+      }
+    }
+
+    // Set Contextual Detail Action Bar Buttons
+    const canEditViewed = (
+      ((inv.docType === 'quote' || inv.docType === 'proforma') && !['accepted', 'converted'].includes(inv.workflowStatus)) ||
+      (inv.status !== 'cancelled' && inv.status !== 'converted' && inv.status !== 'credited' && !isFiscalAdjustment(inv) && isEditableUnpostedInvoice(inv))
+    );
+    const canAdjustViewed = Boolean(
+      isUserAdmin &&
+      inv.docType === 'invoice' &&
+      !['cancelled', 'credited'].includes(inv.status)
+    );
+    const canCancelViewed = Boolean(
+      isUserAdmin &&
+      inv.docType === 'invoice' &&
+      !['cancelled', 'credited'].includes(inv.status) &&
+      !isFiscalAdjustment(inv)
+    );
+    const hasLinkedClient = Boolean(inv.clientId && clients.some(c => c.id === inv.clientId));
+
+    const viewEditBtn = document.getElementById('btn-view-edit-invoice');
+    const viewDupBtn = document.getElementById('btn-view-duplicate-invoice');
+    const viewAdjustBtn = document.getElementById('btn-view-fiscal-adjustment');
+    const viewCancelBtn = document.getElementById('btn-view-cancel-invoice');
+    const viewHistoryBtn = document.getElementById('btn-view-history-invoice');
+    const viewClientBtn = document.getElementById('btn-view-client-profile');
+    const viewNewPosBtn = document.getElementById('btn-view-new-pos-sale');
+
+    if (viewEditBtn) viewEditBtn.style.display = canEditViewed ? 'inline-flex' : 'none';
+    if (viewDupBtn) viewDupBtn.style.display = 'inline-flex';
+    if (viewAdjustBtn) viewAdjustBtn.style.display = canAdjustViewed ? 'inline-flex' : 'none';
+    if (viewCancelBtn) viewCancelBtn.style.display = canCancelViewed ? 'inline-flex' : 'none';
+    if (viewHistoryBtn) viewHistoryBtn.style.display = 'inline-flex';
+    if (viewClientBtn) viewClientBtn.style.display = hasLinkedClient ? 'inline-flex' : 'none';
+    if (viewNewPosBtn) viewNewPosBtn.style.display = openedViewedFromPos ? 'inline-flex' : 'none';
+
+    const shareSlot = document.getElementById('view-share-actions-slot');
+    if (shareSlot) {
+      if (inv.status !== 'cancelled') {
+        shareSlot.hidden = false;
+        shareSlot.innerHTML = `<button type="button" class="admin-btn admin-btn-secondary" id="btn-view-share-invoice" data-erp-click="ERPBilling.shareCurrentInvoice()">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 10.5 6.8-4M8.6 13.5l6.8 4"/></svg>
+          Compartir
+        </button>`;
       } else {
-        payBtn.style.display = 'none';
+        shareSlot.hidden = true;
+        shareSlot.innerHTML = '';
       }
     }
 
     await applyAdaptivePrintLayout();
+    return true;
+  }
+
+  function shareCurrentInvoice() {
+    if (currentViewedInvoiceId && window.ERPBillingWorkflows && typeof window.ERPBillingWorkflows.openShareDialog === 'function') {
+      return window.ERPBillingWorkflows.openShareDialog(currentViewedInvoiceId);
+    }
+    return undefined;
+  }
+
+  function editCurrentInvoice() {
+    if (currentViewedInvoiceId) editQuote(currentViewedInvoiceId);
+  }
+
+  function duplicateCurrentInvoice() {
+    if (currentViewedInvoiceId) duplicateDocument(currentViewedInvoiceId);
+  }
+
+  function openCurrentFiscalAdjustment() {
+    if (currentViewedInvoiceId) openFiscalAdjustment(currentViewedInvoiceId);
+  }
+
+  function cancelCurrentInvoice() {
+    if (currentViewedInvoiceId) cancelInvoice(currentViewedInvoiceId);
+  }
+
+  function openCurrentInvoiceHistory() {
+    if (currentViewedInvoiceId && window.ERPBillingWorkflows && typeof window.ERPBillingWorkflows.openHistoryDialog === 'function') {
+      window.ERPBillingWorkflows.openHistoryDialog(currentViewedInvoiceId);
+    }
+  }
+
+  function viewCurrentInvoiceClient() {
+    if (!currentViewedInvoiceId) return;
+    const inv = resolveInvoiceRecord(currentViewedInvoiceId);
+    if (inv && inv.clientId) viewClientProfile(inv.clientId);
+  }
+
+  function startNewPosSale() {
+    openedViewedFromPos = false;
+    switchPanel('invoices');
+    switchSubTab('invoices', 'pos');
   }
 
   function convertQuoteToInvoice() {
@@ -3597,45 +4090,135 @@ window.ERPBilling = (function () {
   // ═══════════════════════════════════════════
   // 5. CLIENTES (CLIENTS) DIRECTORY
   // ═══════════════════════════════════════════
-  function renderClientsTable() {
-    switchPanel('clients');
+  function renderDirectoryPagination(containerId, currentPage, totalPages, totalItems, itemLabel, onPageChange) {
+    const container = document.getElementById(containerId);
+    if (!container) return;
+    container.innerHTML = '';
+    if (!totalItems) return;
 
-    const searchVal = getVal('clients-search').toLowerCase();
+    const div = document.createElement('div');
+    div.className = 'admin-pagination';
+
+    const prevBtn = document.createElement('button');
+    prevBtn.type = 'button';
+    prevBtn.className = 'pagination-btn';
+    prevBtn.textContent = 'Anterior';
+    prevBtn.disabled = currentPage <= 1;
+    prevBtn.addEventListener('click', () => {
+      if (currentPage > 1) onPageChange(currentPage - 1);
+    });
+    div.appendChild(prevBtn);
+
+    const maxVisible = 7;
+    let startPage = Math.max(1, currentPage - Math.floor(maxVisible / 2));
+    let endPage = Math.min(totalPages, startPage + maxVisible - 1);
+    if (endPage - startPage + 1 < maxVisible) {
+      startPage = Math.max(1, endPage - maxVisible + 1);
+    }
+    for (let pageNum = startPage; pageNum <= endPage; pageNum += 1) {
+      const pageBtn = document.createElement('button');
+      pageBtn.type = 'button';
+      pageBtn.className = 'pagination-btn' + (pageNum === currentPage ? ' is-active' : '');
+      pageBtn.textContent = String(pageNum);
+      if (pageNum === currentPage) pageBtn.setAttribute('aria-current', 'page');
+      pageBtn.addEventListener('click', () => {
+        if (pageNum !== currentPage) onPageChange(pageNum);
+      });
+      div.appendChild(pageBtn);
+    }
+
+    const nextBtn = document.createElement('button');
+    nextBtn.type = 'button';
+    nextBtn.className = 'pagination-btn';
+    nextBtn.textContent = 'Siguiente';
+    nextBtn.disabled = currentPage >= totalPages;
+    nextBtn.addEventListener('click', () => {
+      if (currentPage < totalPages) onPageChange(currentPage + 1);
+    });
+    div.appendChild(nextBtn);
+
+    const meta = document.createElement('span');
+    meta.className = 'erp-pagination-meta';
+    meta.textContent = `Pág. ${currentPage} de ${totalPages} (${totalItems} ${itemLabel})`;
+    div.appendChild(meta);
+
+    container.appendChild(div);
+  }
+
+  function applyClientFilters(mode) {
+    clientCurrentPage = 1;
+    clearTimeout(clientFilterTimer);
+    clientFilterTimer = null;
+    if (mode === 'debounce') {
+      clientFilterTimer = setTimeout(() => {
+        clientFilterTimer = null;
+        const panel = document.getElementById('panel-clients');
+        if (panel && !panel.classList.contains('is-active')) return;
+        renderClientsTable({ preservePanel: true });
+      }, 200);
+      return;
+    }
+    renderClientsTable();
+  }
+
+  function renderClientsTable(options = {}) {
+    if (!(options && options.preservePanel)) {
+      switchPanel('clients');
+    }
+
+    const searchVal = getVal('clients-search').trim().toLowerCase();
     const cleanSearchVal = searchVal.replace(/[^0-9]/g, '');
     
     const filtered = clients.filter(c => {
-      const matchName = c.name.toLowerCase().includes(searchVal);
-      const cleanRnc = c.rnc ? c.rnc.replace(/[^0-9]/g, '') : '';
-      const matchRnc = cleanRnc && (cleanRnc.includes(cleanSearchVal) || c.rnc.toLowerCase().includes(searchVal));
-      const matchEmail = c.email && c.email.toLowerCase().includes(searchVal);
-      return matchName || (cleanSearchVal.length > 0 && matchRnc) || matchEmail;
-    });
+      if (!searchVal) return true;
+      const nameStr = String(c.name || '').toLowerCase();
+      const rncStr = String(c.rnc || '');
+      const matchName = nameStr.includes(searchVal);
+      const cleanRnc = rncStr.replace(/[^0-9]/g, '');
+      const matchRnc = cleanRnc && ((cleanSearchVal.length > 0 && cleanRnc.includes(cleanSearchVal)) || rncStr.toLowerCase().includes(searchVal));
+      const matchEmail = c.email && String(c.email).toLowerCase().includes(searchVal);
+      const matchPhone = c.phone && String(c.phone).toLowerCase().includes(searchVal);
+      return matchName || matchRnc || matchEmail || matchPhone;
+    }).sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'es', { sensitivity: 'base' }));
+
+    const totalItems = filtered.length;
+    const totalPages = Math.ceil(totalItems / clientPageSize) || 1;
+    if (clientCurrentPage > totalPages) clientCurrentPage = totalPages;
+    if (clientCurrentPage < 1) clientCurrentPage = 1;
+
+    const startIdx = (clientCurrentPage - 1) * clientPageSize;
+    const paginated = filtered.slice(startIdx, startIdx + clientPageSize);
 
     const tbody = document.getElementById('clients-table-body');
+    if (!tbody) return;
     tbody.innerHTML = '';
 
-    if (filtered.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;padding:32px;color:var(--text-muted);">No se encontraron clientes.</td></tr>`;
+    if (paginated.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="6" class="erp-table-empty">No se encontraron clientes.</td></tr>';
+      setHTML('clients-pagination', '');
       return;
     }
 
-    filtered.forEach(c => {
+    paginated.forEach(c => {
       const tr = document.createElement('tr');
+      const idAttr = escapeAttr(c.id);
       tr.innerHTML = `
-        <td><strong>${escapeHTML(c.name)}</strong></td>
-        <td>${c.rnc ? escapeHTML(c.rnc) : '<span style="color:#cbd5e1;">Sin registro</span>'}</td>
+        <td><strong>${escapeHTML(c.name || 'Sin nombre')}</strong></td>
+        <td>${c.rnc ? escapeHTML(c.rnc) : '<span class="erp-muted-placeholder">Sin registro</span>'}</td>
         <td>${c.phone ? escapeHTML(c.phone) : '—'}</td>
         <td>${c.email ? escapeHTML(c.email) : '—'}</td>
         <td>${c.address ? escapeHTML(c.address) : '—'}</td>
         <td>
           <div class="table-actions">
-            <button class="table-btn table-btn-secondary" title="Ver Perfil" data-erp-click="ERPBilling.viewClientProfile('${escapeAttr(c.id)}')" style="color: var(--primary);">
+            <button type="button" class="table-btn table-btn-label table-btn-primary" title="Nueva Factura" aria-label="Nueva Factura para ${escapeAttr(c.name || 'cliente')}" data-erp-click="ERPBilling.openNewInvoiceForClient('${idAttr}', 'invoice')">Nueva Factura</button>
+            <button type="button" class="table-btn table-btn-label table-btn-secondary" title="Nueva Cotización" aria-label="Nueva Cotización para ${escapeAttr(c.name || 'cliente')}" data-erp-click="ERPBilling.openNewInvoiceForClient('${idAttr}', 'quote')">Nueva Cotización</button>
+            <button type="button" class="table-btn table-btn-secondary table-btn-primary-text" title="Ver Perfil" aria-label="Ver Perfil" data-erp-click="ERPBilling.viewClientProfile('${idAttr}')">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg>
             </button>
-            <button class="table-btn table-btn-primary" title="Editar" data-erp-click="ERPBilling.openEditClientForm('${escapeAttr(c.id)}')">
+            <button type="button" class="table-btn table-btn-primary" title="Editar" aria-label="Editar cliente" data-erp-click="ERPBilling.openEditClientForm('${idAttr}')">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
             </button>
-            <button class="table-btn table-btn-danger" title="Eliminar" data-erp-click="ERPBilling.deleteClient('${escapeAttr(c.id)}')">
+            <button type="button" class="table-btn table-btn-danger" title="Eliminar" aria-label="Eliminar cliente" data-erp-click="ERPBilling.deleteClient('${idAttr}')">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
             </button>
           </div>
@@ -3643,6 +4226,69 @@ window.ERPBilling = (function () {
       `;
       tbody.appendChild(tr);
     });
+
+    renderDirectoryPagination('clients-pagination', clientCurrentPage, totalPages, totalItems, 'clientes', page => {
+      clientCurrentPage = page;
+      renderClientsTable();
+    });
+  }
+
+  function openNewInvoiceForClient(clientId, docType = 'invoice') {
+    const targetClientId = clientId || currentProfileClientId;
+    const client = clients.find(c => c.id === targetClientId);
+    if (!client) {
+      showToast('No se encontró el cliente seleccionado.', 'danger');
+      return;
+    }
+
+    const targetDocType = ['invoice', 'quote', 'proforma'].includes(docType) ? docType : 'invoice';
+    const prevInitializing = isInitializingForm;
+    isInitializingForm = true;
+    try {
+      clearInvoiceForm();
+      switchPanel('invoices');
+      switchSubTab('invoices', 'form');
+
+      const docTypeSelect = document.getElementById('form-invoice-doc-type');
+      if (docTypeSelect) {
+        docTypeSelect.value = targetDocType;
+        handleDocTypeChange(targetDocType);
+      }
+
+      const today = BillingCore.toLocalDateInput();
+      setVal('form-invoice-date', today);
+      if (targetDocType === 'quote' || targetDocType === 'proforma') {
+        const validityDays = Math.max(1, Number(settings && settings.quoteValidityDays || 15));
+        setVal('form-invoice-due-date', addDaysToIsoDate(today, validityDays));
+      } else {
+        recalculateDueDateFromTerms();
+      }
+
+      setVal('form-invoice-client-id', client.id || '');
+      setVal('form-invoice-client-name', client.name || '');
+      setVal('form-invoice-client-rnc', client.rnc || '');
+      setVal('form-invoice-client-phone', client.phone || '');
+      setVal('form-invoice-client-email', client.email || '');
+      setVal('form-invoice-client-address', client.address || '');
+
+      const dropdown = document.getElementById('client-autocomplete-dropdown');
+      if (dropdown) dropdown.style.display = 'none';
+
+      const titleEl = document.getElementById('invoice-form-title');
+      if (titleEl) {
+        titleEl.textContent = targetDocType === 'quote'
+          ? 'Crear Cotización'
+          : (targetDocType === 'proforma' ? 'Crear Factura Proforma' : 'Crear Nueva Factura');
+      }
+      const submitBtn = document.querySelector('#invoice-editor-form button[type="submit"]');
+      if (submitBtn) {
+        submitBtn.textContent = targetDocType === 'quote'
+          ? 'Guardar Cotización'
+          : (targetDocType === 'proforma' ? 'Guardar Proforma' : 'Guardar Factura');
+      }
+    } finally {
+      isInitializingForm = prevInitializing;
+    }
   }
 
   async function viewClientProfile(clientId) {
@@ -3682,7 +4328,7 @@ window.ERPBilling = (function () {
     tbody.innerHTML = '';
 
     if (clientInvoices.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;padding:24px;color:var(--text-muted);">Este cliente no tiene facturas registradas.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="8" class="erp-table-empty">Este cliente no tiene facturas registradas.</td></tr>';
     } else {
       clientInvoices.forEach(inv => {
         const isCancelled = inv.status === 'cancelled';
@@ -3724,17 +4370,21 @@ window.ERPBilling = (function () {
           }
         }
 
+        const rowTotal = isFiscalAdjustment(inv) ? inv.total : invoiceNetTotal(inv);
+        const rowPaid = typeof BillingCore.invoiceEffectivePaid === 'function'
+          ? BillingCore.invoiceEffectivePaid(inv)
+          : Math.max(0, BillingCore.roundMoney(Number(inv.paidAmount || 0) - Number(inv.refundedAmount || 0)));
         const tr = document.createElement('tr');
         tr.innerHTML = `
           <td><strong>${escapeHTML(inv.invoiceNumber)}</strong></td>
           <td>${escapeHTML(formatDate(inv.date))}</td>
           <td>${inv.ncf ? escapeHTML(inv.ncf) : '—'}</td>
-          <td>${escapeHTML(formatMoney(inv.total))}</td>
-          <td style="color:var(--success); font-weight:500;">${escapeHTML(formatMoney(inv.paidAmount || 0))}</td>
-          <td style="color:${balance > 0 ? '#ef4444' : 'inherit'}; font-weight:600;">${escapeHTML(formatMoney(balance))}</td>
+          <td>${escapeHTML(formatMoney(rowTotal))}</td>
+          <td class="erp-text-success">${escapeHTML(formatMoney(rowPaid))}</td>
+          <td class="${balance > 0 ? 'erp-text-danger' : 'erp-text-strong'}">${escapeHTML(formatMoney(balance))}</td>
           <td><span class="admin-badge ${statusClass}">${statusText}</span></td>
           <td>
-            <button class="table-btn table-btn-secondary" title="Ver Factura" data-erp-click="ERPBilling.viewInvoice('${escapeAttr(inv.id)}')">
+            <button type="button" class="table-btn table-btn-secondary" title="Ver Factura" data-erp-click="ERPBilling.viewInvoice('${escapeAttr(inv.id)}')">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg>
             </button>
           </td>
@@ -3761,7 +4411,7 @@ window.ERPBilling = (function () {
       });
 
       if (unpaidInvoices.length === 0) {
-        creditBody.innerHTML = '<tr><td colspan="6" style="text-align:center;padding:20px;color:var(--text-muted);">No hay artículos a crédito pendientes.</td></tr>';
+        creditBody.innerHTML = '<tr><td colspan="6" class="erp-table-empty">No hay artículos a crédito pendientes.</td></tr>';
       } else {
         unpaidInvoices.forEach(inv => {
           (inv.items || []).forEach(item => {
@@ -3772,7 +4422,7 @@ window.ERPBilling = (function () {
               <td>${escapeHTML(formatMoney(item.price))}</td>
               <td>${escapeHTML(formatMoney(item.total || (item.price * item.qty)))}</td>
               <td>${escapeHTML(formatDate(inv.date))}</td>
-              <td><span style="cursor:pointer; color:var(--primary); text-decoration:underline;" data-erp-click="ERPBilling.viewInvoice('${escapeAttr(inv.id)}')">${escapeHTML(inv.invoiceNumber)}</span></td>
+              <td><button type="button" class="erp-invoice-link" data-erp-click="ERPBilling.viewInvoice('${escapeAttr(inv.id)}')">${escapeHTML(inv.invoiceNumber)}</button></td>
             `;
             creditBody.appendChild(tr);
           });
@@ -3782,47 +4432,61 @@ window.ERPBilling = (function () {
   }
 
   function openNewClientForm(prefilledName = '') {
-    const titleEl = document.getElementById('client-form-title');
-    if (titleEl) titleEl.textContent = 'Agregar Nuevo Cliente';
+    const prevInitializing = isInitializingForm;
+    isInitializingForm = true;
+    try {
+      returnToPos = false;
+      const titleEl = document.getElementById('client-form-title');
+      if (titleEl) titleEl.textContent = 'Agregar Nuevo Cliente';
 
-    setVal('form-client-id', '');
-    setVal('form-client-name', prefilledName);
-    setVal('form-client-rnc', '');
-    setVal('form-client-phone', '');
-    setVal('form-client-email', '');
-    setVal('form-client-address', '');
+      setVal('form-client-id', '');
+      setVal('form-client-name', prefilledName);
+      setVal('form-client-rnc', '');
+      setVal('form-client-phone', '');
+      setVal('form-client-email', '');
+      setVal('form-client-address', '');
 
-    // Check if we are coming from invoice autocomplete
-    const invoicePanel = document.getElementById('panel-invoices');
-    const invoiceFormTab = document.getElementById('subtab-invoices-form');
-    if (invoicePanel && invoicePanel.classList.contains('is-active') && invoiceFormTab && invoiceFormTab.classList.contains('is-active')) {
-      returnToInvoice = true;
-    } else {
-      returnToInvoice = false;
+      // Check if we are coming from invoice autocomplete
+      const invoicePanel = document.getElementById('panel-invoices');
+      const invoiceFormTab = document.getElementById('subtab-invoices-form');
+      if (invoicePanel && invoicePanel.classList.contains('is-active') && invoiceFormTab && invoiceFormTab.classList.contains('is-active')) {
+        returnToInvoice = true;
+      } else {
+        returnToInvoice = false;
+      }
+
+      switchPanel('clients');
+      switchSubTab('clients', 'form');
+    } finally {
+      isInitializingForm = prevInitializing;
     }
-
-    switchPanel('clients');
-    switchSubTab('clients', 'form');
   }
 
   function openEditClientForm(clientId) {
     const c = clients.find(item => item.id === clientId);
     if (!c) return;
 
-    const titleEl = document.getElementById('client-form-title');
-    if (titleEl) titleEl.textContent = 'Editar Cliente';
+    const prevInitializing = isInitializingForm;
+    isInitializingForm = true;
+    try {
+      const titleEl = document.getElementById('client-form-title');
+      if (titleEl) titleEl.textContent = 'Editar Cliente';
 
-    setVal('form-client-id', c.id);
-    setVal('form-client-name', c.name);
-    setVal('form-client-rnc', c.rnc || '');
-    setVal('form-client-phone', c.phone || '');
-    setVal('form-client-email', c.email || '');
-    setVal('form-client-address', c.address || '');
+      setVal('form-client-id', c.id);
+      setVal('form-client-name', c.name);
+      setVal('form-client-rnc', c.rnc || '');
+      setVal('form-client-phone', c.phone || '');
+      setVal('form-client-email', c.email || '');
+      setVal('form-client-address', c.address || '');
 
-    returnToInvoice = false;
+      returnToPos = false;
+      returnToInvoice = false;
 
-    switchPanel('clients');
-    switchSubTab('clients', 'form');
+      switchPanel('clients');
+      switchSubTab('clients', 'form');
+    } finally {
+      isInitializingForm = prevInitializing;
+    }
   }
 
   async function saveClient(e) {
@@ -3858,45 +4522,52 @@ window.ERPBilling = (function () {
       updatedAt: firebase.firestore.FieldValue.serverTimestamp()
     };
 
-    let savedId = id;
-    if (id) {
-      // Update
-      await getDB().collection(collectionClients).doc(id).update(clientData);
-    } else {
-      // Create
-      clientData.createdAt = firebase.firestore.FieldValue.serverTimestamp();
-      const newDoc = await getDB().collection(collectionClients).add(clientData);
-      savedId = newDoc.id;
-    }
+    try {
+      let savedId = id;
+      if (id) {
+        // Update
+        await getDB().collection(collectionClients).doc(id).update(clientData);
+      } else {
+        // Create
+        clientData.createdAt = firebase.firestore.FieldValue.serverTimestamp();
+        const newDoc = await getDB().collection(collectionClients).add(clientData);
+        savedId = newDoc.id;
+      }
 
-    await fetchAllData();
+      await fetchAllData();
+      showToast('Cliente guardado correctamente.', 'success');
 
-    if (returnToPos) {
-      returnToPos = false;
-      setVal('pos-client-search', clientData.name);
-      setVal('pos-client-id', savedId);
-      setVal('pos-client-rnc', clientData.rnc || '');
-      posClient = { id: savedId, name: clientData.name, rnc: clientData.rnc || '' };
-      
-      switchPanel('invoices');
-      switchSubTab('invoices', 'pos');
-    } else if (returnToInvoice) {
-      returnToInvoice = false;
-      setVal('form-invoice-client-name', clientData.name);
-      setVal('form-invoice-client-id', savedId);
-      setVal('form-invoice-client-rnc', clientData.rnc || '');
-      const phoneInput = document.getElementById('form-invoice-client-phone');
-      if (phoneInput) phoneInput.value = clientData.phone || '';
-      const emailInput = document.getElementById('form-invoice-client-email');
-      if (emailInput) emailInput.value = clientData.email || '';
-      const addressInput = document.getElementById('form-invoice-client-address');
-      if (addressInput) addressInput.value = clientData.address || '';
-      
-      switchPanel('invoices');
-      switchSubTab('invoices', 'form');
-    } else {
-      switchSubTab('clients', 'list');
-      renderClientsTable();
+      if (returnToPos) {
+        returnToPos = false;
+        setVal('pos-client-search', clientData.name);
+        setVal('pos-client-id', savedId);
+        setVal('pos-client-rnc', clientData.rnc || '');
+        posClient = { id: savedId, name: clientData.name, rnc: clientData.rnc || '' };
+        updatePosClientStatus();
+        
+        switchPanel('invoices');
+        switchSubTab('invoices', 'pos');
+      } else if (returnToInvoice) {
+        returnToInvoice = false;
+        setVal('form-invoice-client-name', clientData.name);
+        setVal('form-invoice-client-id', savedId);
+        setVal('form-invoice-client-rnc', clientData.rnc || '');
+        const phoneInput = document.getElementById('form-invoice-client-phone');
+        if (phoneInput) phoneInput.value = clientData.phone || '';
+        const emailInput = document.getElementById('form-invoice-client-email');
+        if (emailInput) emailInput.value = clientData.email || '';
+        const addressInput = document.getElementById('form-invoice-client-address');
+        if (addressInput) addressInput.value = clientData.address || '';
+        
+        switchPanel('invoices');
+        switchSubTab('invoices', 'form');
+      } else {
+        switchSubTab('clients', 'list');
+        renderClientsTable();
+      }
+    } catch (err) {
+      console.error('Error saving client:', err);
+      showToast('Error al guardar el cliente: ' + err.message, 'danger');
     }
   }
 
@@ -3922,6 +4593,7 @@ window.ERPBilling = (function () {
       await getDB().collection(collectionClients).doc(id).delete();
       await fetchAllData();
       renderClientsTable();
+      showToast('Cliente eliminado correctamente.', 'success');
     } catch (e) {
       console.error(e);
       showToast('No se pudo eliminar el cliente.', 'danger');
@@ -3931,50 +4603,105 @@ window.ERPBilling = (function () {
   // ═══════════════════════════════════════════
   // 6. PRODUCTOS / SERVICIOS DIRECTORY
   // ═══════════════════════════════════════════
-  function renderProductsTable() {
-    switchPanel('products');
+  function applyProductFilters(mode) {
+    productCurrentPage = 1;
+    clearTimeout(productFilterTimer);
+    productFilterTimer = null;
+    if (mode === 'debounce') {
+      productFilterTimer = setTimeout(() => {
+        productFilterTimer = null;
+        const panel = document.getElementById('panel-products');
+        if (panel && !panel.classList.contains('is-active')) return;
+        renderProductsTable({ preservePanel: true });
+      }, 200);
+      return;
+    }
+    renderProductsTable();
+  }
+
+  function renderProductsTable(options = {}) {
+    if (!(options && options.preservePanel)) {
+      switchPanel('products');
+    }
 
     const sourceEl = document.getElementById('products-source-filter');
     const source = sourceEl ? sourceEl.value : 'creaticos';
     
-    if (isPanitas) {
-      // La colección activa de Panitas ya fue cargada en products.
-    } else if (isCreaticos) {
+    if (isCreaticos) {
       products = source === 'creaticos' ? creaticosProducts : futunetProducts;
     } else {
       products = futunetProducts;
     }
 
-    const searchVal = getVal('products-search').toLowerCase();
+    const searchVal = getVal('products-search').trim().toLowerCase();
     
     const filtered = products.filter(p => {
       if (p.isActive === false) return false;
-      const name = p.name || p.title || '';
-      const desc = p.description || p.desc || '';
-      const sku = p.sku || '';
-      const ref = p.reference || p.ref || '';
-      const barcode = p.barcode || '';
-      return name.toLowerCase().includes(searchVal) || 
-             desc.toLowerCase().includes(searchVal) ||
-             sku.toLowerCase().includes(searchVal) ||
-             ref.toLowerCase().includes(searchVal) ||
-             barcode.toLowerCase().includes(searchVal);
-    });
+      if (!searchVal) return true;
+      const name = String(p.name || p.title || '').toLowerCase();
+      const desc = String(p.description || p.desc || '').toLowerCase();
+      const sku = String(p.sku || '').toLowerCase();
+      const ref = String(p.reference || p.ref || '').toLowerCase();
+      const barcode = String(p.barcode || '').toLowerCase();
+      return name.includes(searchVal) || 
+             desc.includes(searchVal) ||
+             sku.includes(searchVal) ||
+             ref.includes(searchVal) ||
+             barcode.includes(searchVal);
+    }).sort((a, b) => String(a.name || a.title || '').localeCompare(String(b.name || b.title || ''), 'es', { sensitivity: 'base' }));
+
+    const totalItems = filtered.length;
+    const totalPages = Math.ceil(totalItems / productPageSize) || 1;
+    if (productCurrentPage > totalPages) productCurrentPage = totalPages;
+    if (productCurrentPage < 1) productCurrentPage = 1;
+
+    const startIdx = (productCurrentPage - 1) * productPageSize;
+    const paginated = filtered.slice(startIdx, startIdx + productPageSize);
 
     const tbody = document.getElementById('products-table-body');
+    if (!tbody) return;
     tbody.innerHTML = '';
 
-    if (filtered.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;padding:32px;color:var(--text-muted);">No se encontraron productos o servicios.</td></tr>`;
+    if (paginated.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="8" class="erp-table-empty">No se encontraron productos o servicios.</td></tr>';
+      setHTML('products-pagination', '');
       return;
     }
 
-    filtered.forEach(p => {
+    paginated.forEach(p => {
       const tr = document.createElement('tr');
       const name = p.name || p.title || 'Sin nombre';
       const desc = p.description || p.desc || '—';
-      const price = p.price || 0;
-      const tax = p.tax !== undefined ? `${p.tax}% ITBIS` : '18% ITBIS (Al facturar)';
+      const price = Number(p.price || 0);
+      const rawCost = (p.cost !== undefined && p.cost !== null && p.cost !== '') ? Number(p.cost) : NaN;
+      const hasCost = Number.isFinite(rawCost) && rawCost >= 0;
+      const costText = hasCost ? formatMoney(rawCost) : '—';
+
+      let marginHtml = '<span class="erp-muted-placeholder">—</span>';
+      if (hasCost && price > 0) {
+        const marginPct = BillingCore.roundMoney(((price - rawCost) / price) * 100);
+        const marginClass = marginPct < 0 ? 'badge-cancelled' : (marginPct < 15 ? 'badge-pending' : 'badge-paid');
+        marginHtml = `<span class="admin-badge ${marginClass}">${marginPct.toFixed(1)}%</span>`;
+      }
+
+      let stockHtml = '<span class="admin-badge">N/A</span>';
+      if (p.trackInventory !== false && p.stock !== undefined && p.stock !== null && p.stock !== '') {
+        const stockNum = Number(p.stock);
+        if (Number.isFinite(stockNum)) {
+          const rawThreshold = p.reorderPoint != null ? p.reorderPoint : p.minStock;
+          const threshold = (rawThreshold != null && Number.isFinite(Number(rawThreshold))) ? Number(rawThreshold) : 5;
+          if (stockNum <= 0) {
+            stockHtml = '<span class="admin-badge badge-cancelled">Agotado (0)</span>';
+          } else if (stockNum <= threshold) {
+            stockHtml = `<span class="admin-badge badge-pending">Bajo (${stockNum})</span>`;
+          } else {
+            stockHtml = `<span class="admin-badge badge-paid">${stockNum} disp.</span>`;
+          }
+        }
+      }
+
+      const rawTax = (p.tax !== undefined && p.tax !== null && p.tax !== '') ? Number(p.tax) : NaN;
+      const tax = Number.isFinite(rawTax) ? `${rawTax}% ITBIS` : `${getDefaultTaxRate()}% ITBIS (Al facturar)`;
       const isCreaticosVal = p._isCreaticos ? 'true' : 'false';
 
       let codesHtml = '';
@@ -3982,14 +4709,14 @@ window.ERPBilling = (function () {
         const codes = [];
         if (p.sku) codes.push(`SKU: <span class="admin-code-badge">${escapeHTML(p.sku)}</span>`);
         if (p.reference || p.ref) codes.push(`Ref: <span class="admin-code-badge">${escapeHTML(p.reference || p.ref)}</span>`);
-        codesHtml = `<div style="font-size:0.75rem; color:var(--text-muted); margin-top:4px; display:flex; gap:8px;">${codes.join(' | ')}</div>`;
+        codesHtml = `<div class="erp-product-codes">${codes.join(' | ')}</div>`;
       }
 
       const productActions = isUserAdmin ? `
-            <button class="table-btn table-btn-primary" title="Editar" data-erp-click="ERPBilling.openEditProductForm('${escapeAttr(p.id)}', ${isCreaticosVal})">
+            <button type="button" class="table-btn table-btn-primary" title="Editar" aria-label="Editar producto" data-erp-click="ERPBilling.openEditProductForm('${escapeAttr(p.id)}', ${isCreaticosVal})">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
             </button>
-            <button class="table-btn table-btn-danger" title="Archivar" data-erp-click="ERPBilling.deleteProduct('${escapeAttr(p.id)}', '', ${isCreaticosVal})">
+            <button type="button" class="table-btn table-btn-danger" title="Archivar" aria-label="Archivar producto" data-erp-click="ERPBilling.deleteProduct('${escapeAttr(p.id)}', '', ${isCreaticosVal})">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
             </button>` : '<span class="admin-readonly-label">Solo lectura</span>';
 
@@ -4000,6 +4727,9 @@ window.ERPBilling = (function () {
         </td>
         <td>${escapeHTML(desc)}</td>
         <td>${escapeHTML(formatMoney(price))}</td>
+        <td>${escapeHTML(costText)}</td>
+        <td>${marginHtml}</td>
+        <td>${stockHtml}</td>
         <td>${escapeHTML(tax)}</td>
         <td>
           <div class="table-actions">
@@ -4009,6 +4739,11 @@ window.ERPBilling = (function () {
       `;
       tbody.appendChild(tr);
     });
+
+    renderDirectoryPagination('products-pagination', productCurrentPage, totalPages, totalItems, 'productos', page => {
+      productCurrentPage = page;
+      renderProductsTable();
+    });
   }
 
   function handleModalSourceChange() {
@@ -4016,15 +4751,17 @@ window.ERPBilling = (function () {
     const isFutunet = source === 'futunet';
     
     const futFieldsEl = document.getElementById('futunet-only-fields'); if (futFieldsEl) futFieldsEl.style.display = isFutunet ? 'block' : 'none';
-    const prodTaxEl = document.getElementById('form-product-tax-group'); if (prodTaxEl) prodTaxEl.style.display = isFutunet ? 'none' : 'block';
+    const prodTaxEl = document.getElementById('form-product-tax-group'); if (prodTaxEl) prodTaxEl.style.display = 'block';
     
     setText('label-product-name', isFutunet ? 'Título del producto (Futunet) *' : 'Concepto / Nombre del Ítem *');
     
     const stockInput = document.getElementById('form-product-stock');
-    if (isFutunet) {
-      stockInput.setAttribute('required', 'required');
-    } else {
-      stockInput.removeAttribute('required');
+    if (stockInput) {
+      if (isFutunet) {
+        stockInput.setAttribute('required', 'required');
+      } else {
+        stockInput.removeAttribute('required');
+      }
     }
   }
 
@@ -4033,36 +4770,42 @@ window.ERPBilling = (function () {
       showToast('Solo un administrador ERP puede crear productos.', 'danger');
       return;
     }
-    const titleEl = document.getElementById('product-form-title');
-    if (titleEl) titleEl.textContent = 'Agregar Producto / Servicio';
+    const prevInitializing = isInitializingForm;
+    isInitializingForm = true;
+    try {
+      const titleEl = document.getElementById('product-form-title');
+      if (titleEl) titleEl.textContent = 'Agregar Producto / Servicio';
 
-    setVal('form-product-id', '');
-    setVal('form-product-name', '');
-    setVal('form-product-description', '');
-    setVal('form-product-price', '');
-    setVal('form-product-cost', '');
-    setVal('form-product-tax', settings.defaultTax.toString());
-    
-    setVal('form-product-sku', '');
-    setVal('form-product-reference', '');
-    setVal('form-product-barcode', '');
+      setVal('form-product-id', '');
+      setVal('form-product-name', '');
+      setVal('form-product-description', '');
+      setVal('form-product-price', '');
+      setVal('form-product-cost', '');
+      setVal('form-product-tax', String(getDefaultTaxRate()));
+      
+      setVal('form-product-sku', '');
+      setVal('form-product-reference', '');
+      setVal('form-product-barcode', '');
 
-    const sourceFilter = document.getElementById('products-source-filter');
-    const activeSource = sourceFilter ? sourceFilter.value : 'creaticos';
-    
-    const sourceSelect = document.getElementById('form-product-source');
-    if (sourceSelect) {
-      sourceSelect.value = activeSource;
-      sourceSelect.removeAttribute('disabled');
+      const sourceFilter = document.getElementById('products-source-filter');
+      const activeSource = sourceFilter ? sourceFilter.value : 'creaticos';
+      
+      const sourceSelect = document.getElementById('form-product-source');
+      if (sourceSelect) {
+        sourceSelect.value = activeSource;
+        sourceSelect.removeAttribute('disabled');
+      }
+      
+      setVal('form-product-stock', '0');
+      setVal('form-product-reorder-point', '5');
+      setVal('form-product-category', 'Otros');
+
+      handleModalSourceChange();
+      switchPanel('products');
+      switchSubTab('products', 'form');
+    } finally {
+      isInitializingForm = prevInitializing;
     }
-    
-    setVal('form-product-stock', '0');
-    setVal('form-product-reorder-point', '5');
-    setVal('form-product-category', 'Otros');
-
-    handleModalSourceChange();
-    switchPanel('products');
-    switchSubTab('products', 'form');
   }
 
   function openEditProductForm(productId, isCreaticos) {
@@ -4070,42 +4813,50 @@ window.ERPBilling = (function () {
       showToast('Solo un administrador ERP puede modificar productos.', 'danger');
       return;
     }
-    const activeProducts = isPanitas ? products : (isCreaticos ? creaticosProducts : futunetProducts);
+    const activeProducts = isCreaticos ? creaticosProducts : futunetProducts;
     const p = activeProducts.find(item => item.id === productId);
     if (!p) return;
 
-    const titleEl = document.getElementById('product-form-title');
-    if (titleEl) {
-      titleEl.textContent = isCreaticos ? 'Editar Producto / Servicio (Creaticos)' : 'Editar Producto (Futunet)';
+    const prevInitializing = isInitializingForm;
+    isInitializingForm = true;
+    try {
+      const titleEl = document.getElementById('product-form-title');
+      if (titleEl) {
+        titleEl.textContent = isCreaticos ? 'Editar Producto / Servicio (Creaticos)' : 'Editar Producto (Futunet)';
+      }
+
+      setVal('form-product-id', p.id);
+      setVal('form-product-name', p.name || p.title || '');
+      setVal('form-product-description', p.description || p.desc || '');
+      setVal('form-product-price', p.price);
+      setVal('form-product-cost', p.cost != null ? p.cost : '');
+      
+      setVal('form-product-sku', p.sku || '');
+      setVal('form-product-reference', p.reference || p.ref || '');
+      setVal('form-product-barcode', p.barcode || '');
+
+      const sourceSelect = document.getElementById('form-product-source');
+      if (sourceSelect) {
+        sourceSelect.value = isCreaticos ? 'creaticos' : 'futunet';
+        sourceSelect.setAttribute('disabled', 'disabled');
+      }
+
+      const rawTax = (p.tax !== undefined && p.tax !== null && p.tax !== '') ? Number(p.tax) : NaN;
+      const resolvedTax = Number.isFinite(rawTax) ? rawTax : getDefaultTaxRate();
+      setVal('form-product-tax', String(resolvedTax));
+
+      if (!isCreaticos) {
+        setVal('form-product-stock', p.stock != null ? p.stock : '0');
+        setVal('form-product-reorder-point', p.reorderPoint != null ? p.reorderPoint : '5');
+        setVal('form-product-category', p.category || 'Otros');
+      }
+
+      handleModalSourceChange();
+      switchPanel('products');
+      switchSubTab('products', 'form');
+    } finally {
+      isInitializingForm = prevInitializing;
     }
-
-    setVal('form-product-id', p.id);
-    setVal('form-product-name', p.name || p.title || '');
-    setVal('form-product-description', p.description || p.desc || '');
-    setVal('form-product-price', p.price);
-    setVal('form-product-cost', p.cost != null ? p.cost : '');
-    
-    setVal('form-product-sku', p.sku || '');
-    setVal('form-product-reference', p.reference || p.ref || '');
-    setVal('form-product-barcode', p.barcode || '');
-
-    const sourceSelect = document.getElementById('form-product-source');
-    if (sourceSelect) {
-      sourceSelect.value = isCreaticos ? 'creaticos' : 'futunet';
-      sourceSelect.setAttribute('disabled', 'disabled');
-    }
-
-    if (isCreaticos) {
-      setVal('form-product-tax', (p.tax !== undefined) ? p.tax.toString() : '18');
-    } else {
-      setVal('form-product-stock', p.stock != null ? p.stock : '0');
-      setVal('form-product-reorder-point', p.reorderPoint != null ? p.reorderPoint : '5');
-      setVal('form-product-category', p.category || 'Otros');
-    }
-
-    handleModalSourceChange();
-    switchPanel('products');
-    switchSubTab('products', 'form');
   }
 
   async function saveProduct(e) {
@@ -4123,8 +4874,9 @@ window.ERPBilling = (function () {
     const skuVal = sanitizeErpInput(getVal('form-product-sku'), 50);
     const referenceVal = sanitizeErpInput(getVal('form-product-reference'), 100);
     const barcodeVal = sanitizeErpInput(getVal('form-product-barcode'), 50);
-    const costVal = Number(getVal('form-product-cost') || 0);
-    if (!Number.isFinite(costVal) || costVal < 0) {
+    const rawCostStr = getVal('form-product-cost').trim();
+    const costVal = rawCostStr === '' ? null : Number(rawCostStr);
+    if (costVal !== null && (!Number.isFinite(costVal) || costVal < 0)) {
       showToast('El costo unitario debe ser un número válido.', 'danger');
       return;
     }
@@ -4156,11 +4908,13 @@ window.ERPBilling = (function () {
         const nameVal = sanitizeErpInput(getVal('form-product-name'), 150);
         const descVal = sanitizeErpInput(getVal('form-product-description'), 1000);
         const priceVal = Number(getVal('form-product-price'));
+        const rawTaxVal = getVal('form-product-tax');
+        const taxVal = (rawTaxVal !== '' && rawTaxVal != null) ? Number(rawTaxVal) : getDefaultTaxRate();
         const stockVal = Number(getVal('form-product-stock'));
         const reorderPointVal = Number(getVal('form-product-reorder-point') || 0);
         const categoryVal = getVal('form-product-category');
-        if (!Number.isFinite(priceVal) || priceVal < 0 || !Number.isInteger(stockVal) || stockVal < 0 || !Number.isInteger(reorderPointVal) || reorderPointVal < 0) {
-          throw new Error('El precio o el inventario del producto no es válido.');
+        if (!Number.isFinite(priceVal) || priceVal < 0 || !Number.isFinite(taxVal) || taxVal < 0 || taxVal > 100 || !Number.isInteger(stockVal) || stockVal < 0 || !Number.isInteger(reorderPointVal) || reorderPointVal < 0) {
+          throw new Error('El precio, el ITBIS o el inventario del producto no es válido.');
         }
 
         const prodData = {
@@ -4168,6 +4922,7 @@ window.ERPBilling = (function () {
           desc: descVal,
           price: priceVal,
           cost: costVal,
+          tax: taxVal,
           stock: stockVal,
           reorderPoint: reorderPointVal,
           category: categoryVal,
@@ -4180,7 +4935,7 @@ window.ERPBilling = (function () {
           updatedAt: firebase.firestore.FieldValue.serverTimestamp()
         };
 
-        const targetCollection = isPanitas ? 'panitas_products' : 'products';
+        const targetCollection = 'products';
         if (id) {
           await getDB().collection(targetCollection).doc(id).update(prodData);
         } else {
@@ -4190,6 +4945,7 @@ window.ERPBilling = (function () {
       }
 
       await fetchAllData();
+      showToast('Producto guardado correctamente.', 'success');
 
       // Check if redirecting back to invoice row
       const redirectRowId = localStorage.getItem('redirect_product_invoice_row');
@@ -4207,9 +4963,6 @@ window.ERPBilling = (function () {
           if (isCreaticos) {
             savedProd = creaticosProducts.find(p => p.name === savedName);
             if (savedProd) compositeId = 'creaticos_' + savedProd.id;
-          } else if (isPanitas) {
-            savedProd = products.find(p => p.title === savedName);
-            if (savedProd) compositeId = 'panitas_' + savedProd.id;
           } else {
             savedProd = futunetProducts.find(p => p.title === savedName);
             if (savedProd) compositeId = 'futunet_' + savedProd.id;
@@ -4228,9 +4981,15 @@ window.ERPBilling = (function () {
             if (costInput && savedProd.cost != null) costInput.value = String(savedProd.cost);
             if (taxSelect) {
               // .row-tax guarda el MONTO del ITBIS; el porcentaje va en data-percent.
-              const rate = Number(savedProd.tax);
-              taxSelect.dataset.percent = String(Number.isFinite(rate) ? rate : (settings ? Number(settings.defaultTax) : 18));
+              const rawRate = (savedProd.tax !== undefined && savedProd.tax !== null && savedProd.tax !== '') ? Number(savedProd.tax) : NaN;
+              const resolvedRate = Number.isFinite(rawRate) ? rawRate : getDefaultTaxRate();
+              taxSelect.dataset.percent = String(resolvedRate);
               taxSelect.dataset.override = 'false';
+              const rateSelect = tr.querySelector('.row-tax-rate');
+              if (rateSelect) {
+                const rateKey = String(resolvedRate);
+                rateSelect.value = ['0', '16', '18'].includes(rateKey) ? rateKey : 'custom';
+              }
             }
           }
 
@@ -4258,7 +5017,7 @@ window.ERPBilling = (function () {
     }
     let actualName = name;
     if (!actualName) {
-      const list = isPanitas ? products : (isCreaticos ? creaticosProducts : futunetProducts);
+      const list = isCreaticos ? creaticosProducts : futunetProducts;
       const prod = list.find(p => p.id === id);
       actualName = prod ? (prod.name || prod.title) : 'desconocido';
     }
@@ -4271,7 +5030,7 @@ window.ERPBilling = (function () {
     }
 
     try {
-      const coll = isCreaticos ? 'creaticos_products' : (isPanitas ? 'panitas_products' : 'products');
+      const coll = isCreaticos ? 'creaticos_products' : 'products';
       await getDB().collection(coll).doc(id).update({
         isActive: false,
         archivedAt: firebase.firestore.FieldValue.serverTimestamp(),
@@ -4280,6 +5039,7 @@ window.ERPBilling = (function () {
       });
       await fetchAllData();
       renderProductsTable();
+      showToast('Ítem archivado correctamente.', 'success');
     } catch (e) {
       console.error(e);
       showToast('Error al archivar el ítem: ' + e.message, 'danger');
@@ -4289,6 +5049,20 @@ window.ERPBilling = (function () {
   // ═══════════════════════════════════════════
   // 7. CONFIGURACIÓN (SETTINGS) PANEL
   // ═══════════════════════════════════════════
+  function switchSettingsTab(tabId) {
+    const target = String(tabId || 'company');
+    document.querySelectorAll('[data-settings-tab]').forEach(btn => {
+      const active = btn.getAttribute('data-settings-tab') === target;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+    document.querySelectorAll('.settings-tab-panel').forEach(panel => {
+      const active = panel.getAttribute('data-settings-panel') === target;
+      panel.classList.toggle('is-active', active);
+      panel.hidden = !active;
+    });
+  }
+
   function loadSettingsForm() {
     switchPanel('settings');
 
@@ -4316,7 +5090,7 @@ window.ERPBilling = (function () {
 
     setVal('set-invoice-prefix', settings.invoicePrefix);
     setVal('set-invoice-seq', settings.nextInvoiceNum);
-    setVal('set-default-tax', settings.defaultTax.toString());
+    setVal('set-default-tax', String(getDefaultTaxRate()));
     
     setVal('set-quote-prefix', settings.quotePrefix || 'COT-');
     setVal('set-quote-seq', settings.nextQuoteNum || 1001);
@@ -4361,15 +5135,6 @@ window.ERPBilling = (function () {
 
     const rawDefaultTax = Number(getVal('set-default-tax'));
     const rncApiKey = getVal('set-rnc-api-key').trim();
-    let restaurantTables = settings.restaurantTables || DEFAULT_RESTAURANT_TABLES;
-    if (isPanitas) {
-      try {
-        restaurantTables = BillingCore.normalizeRestaurantTables(getVal('set-restaurant-tables'));
-      } catch (error) {
-        showToast(error.message, 'danger');
-        return;
-      }
-    }
     const updated = {
       name: sanitizeErpInput(getVal('set-company-name'), 150),
       rnc: sanitizeErpInput(getVal('set-company-rnc'), 30),
@@ -4413,8 +5178,7 @@ window.ERPBilling = (function () {
       ticketSlogan: sanitizeErpInput(getVal('set-ticket-slogan'), 200),
       ticketInstagram: sanitizeErpInput(getVal('set-ticket-instagram'), 100),
       ticketFooter: sanitizeErpInput(getVal('set-ticket-footer'), 200),
-      ncfLowStockWarning: Number(getVal('set-ncf-low-warning')) || 25,
-      ...(isPanitas ? { restaurantTables } : {})
+      ncfLowStockWarning: Number(getVal('set-ncf-low-warning')) || 25
     };
 
     Object.entries(NCF_FIELDS).forEach(([type, fields]) => {
@@ -4483,7 +5247,6 @@ window.ERPBilling = (function () {
       
       // Reload settings in cache
       await loadSettings();
-      if (isPanitas) renderActiveTables();
       showToast('Configuración guardada correctamente.', 'success');
       
       initDashboard({ keepPanel: true });
@@ -4591,6 +5354,22 @@ window.ERPBilling = (function () {
 
   // Sub-tabs navigation & custom helper actions
   function switchSubTab(tabGroup, tabName) {
+    if (tabGroup === 'clients' && tabName !== 'form') {
+      returnToPos = false;
+      returnToInvoice = false;
+    }
+    if (tabGroup === 'clients' && tabName !== 'list' && clientFilterTimer) {
+      clearTimeout(clientFilterTimer);
+      clientFilterTimer = null;
+    }
+    if (tabGroup === 'products' && tabName !== 'list' && productFilterTimer) {
+      clearTimeout(productFilterTimer);
+      productFilterTimer = null;
+    }
+    if (tabGroup === 'invoices' && tabName !== 'list' && invoiceFilterTimer) {
+      clearTimeout(invoiceFilterTimer);
+      invoiceFilterTimer = null;
+    }
     if (tabGroup === 'invoices' && typeof window.ERPBillingWorkflows !== 'undefined' && typeof window.ERPBillingWorkflows.flushDraftNow === 'function') {
       window.ERPBillingWorkflows.flushDraftNow();
     }
@@ -4606,6 +5385,11 @@ window.ERPBilling = (function () {
 
     const activeContent = document.getElementById(`subtab-${tabGroup}-${tabName}`);
     if (activeContent) activeContent.classList.add('is-active');
+
+    if (tabGroup === 'invoices') {
+      activeInvoiceSubTab = tabName;
+      syncSidebarActiveNav('invoices');
+    }
 
     // Auto-initialize form with clean defaults if manually switching to empty form tab
     if (tabName === 'form' && !isInitializingForm) {
@@ -4726,26 +5510,11 @@ window.ERPBilling = (function () {
     const searchVal = document.getElementById('pos-product-search') ? getVal('pos-product-search').toLowerCase() : '';
 
     let list = [];
-    if (isPanitas) {
-      list = products;
-      if (posActiveCategory !== 'all') {
-        list = list.filter(p => {
-          const category = String(p.category || 'comida').toLowerCase();
-          if (posActiveCategory === 'comida') {
-            return category.includes('comida') || category.includes('plato') || category.includes('hamburg') || category.includes('hot') || category.includes('sándwich') || category.includes('sandwich');
-          } else if (posActiveCategory === 'bebidas') {
-            return category.includes('bebida') || category.includes('jugo') || category.includes('refresco') || category.includes('agua') || category.includes('trago');
-          }
-          return category === posActiveCategory;
-        });
-      }
-    } else {
-      if (posActiveCategory === 'all' || posActiveCategory === 'creaticos') {
-        list = list.concat(creaticosProducts);
-      }
-      if (posActiveCategory === 'all' || posActiveCategory === 'futunet') {
-        list = list.concat(futunetProducts);
-      }
+    if (posActiveCategory === 'all' || posActiveCategory === 'creaticos') {
+      list = list.concat(creaticosProducts);
+    }
+    if (posActiveCategory === 'all' || posActiveCategory === 'futunet') {
+      list = list.concat(futunetProducts);
     }
 
     list = list.filter(p => p.isActive !== false);
@@ -4767,13 +5536,14 @@ window.ERPBilling = (function () {
 
     list.forEach(p => {
       const isCr = p._isCreaticos;
-      const badgeClass = isPanitas ? 'badge-futunet' : (isCr ? 'badge-creaticos' : 'badge-futunet');
-      const badgeLabel = isPanitas ? (p.category || 'Comida') : (isCr ? 'Creaticos' : 'Futunet');
+      const badgeClass = isCr ? 'badge-creaticos' : 'badge-futunet';
+      const badgeLabel = isCr ? 'Creaticos' : 'Futunet';
       const name = p.name || p.title || '';
       const code = p.sku || p.reference || 'S/C';
-      const price = Number(p.price);
+      const price = Number(p.price) || 0;
 
-      const card = document.createElement('div');
+      const card = document.createElement('button');
+      card.type = 'button';
       card.className = 'pos-product-card';
       
       let stockHtml = '';
@@ -4791,8 +5561,8 @@ window.ERPBilling = (function () {
       }
 
       if (isOutOfStock) {
-        card.style.opacity = '0.6';
-        card.style.cursor = 'not-allowed';
+        card.classList.add('is-out-of-stock');
+        card.setAttribute('aria-disabled', 'true');
       }
 
       card.addEventListener('click', () => addPosCartItem(p));
@@ -4828,16 +5598,12 @@ window.ERPBilling = (function () {
       const itemEl = document.createElement('div');
       itemEl.className = 'pos-cart-item';
       const sub = item.price * item.qty;
-      const sourceBadge = item.source === 'panitas' ? ' (P)' : (item.isCreaticos ? ' (C)' : ' (F)');
+      const sourceBadge = item.isCreaticos ? ' (C)' : ' (F)';
 
       itemEl.innerHTML = `
         <div class="pos-item-info">
           <div class="pos-item-title">${escapeHTML(item.name)}</div>
           <div class="pos-item-meta">${escapeHTML(formatMoney(item.price))} c/u${sourceBadge}</div>
-          ${isPanitas ? `
-            <input type="text" class="form-input pos-item-kitchen-note" data-pos-item-note="${index}" value="${escapeAttr(item.notes || '')}" maxlength="300" placeholder="Nota para cocina (sin cebolla, alergia...)" aria-label="Nota de cocina para ${escapeAttr(item.name)}" />
-            <label class="pos-item-allergy"><input type="checkbox" data-pos-item-allergy="${index}" ${item.allergyWarning ? 'checked' : ''} /> Aviso de alergia</label>
-          ` : ''}
         </div>
         <div class="pos-item-qty-controls">
           <button type="button" class="pos-qty-btn" data-erp-click="ERPBilling.changePosCartItemQty(${index}, -1)">-</button>
@@ -4885,12 +5651,20 @@ window.ERPBilling = (function () {
     }
   }
 
-  function addPosCartItem(p) {
-    if (!activeCashSession) {
-      showToast('Debes abrir una sesión de caja antes de agregar productos al carrito.', 'warning');
+  // Guarda de caja: sin sesión abierta no se puede vender; ofrece abrirla de inmediato.
+  function ensurePosCashSession(actionLabel) {
+    try {
+      BillingCore.requireOpenCashSession(activeCashSession);
+      return true;
+    } catch (err) {
+      showToast(`Caja cerrada: debes abrir una sesión de caja antes de ${actionLabel}. Atajo: F9.`, 'warning');
       handleCashSessionAction();
-      return;
+      return false;
     }
+  }
+
+  function addPosCartItem(p) {
+    if (!ensurePosCashSession('agregar productos al carrito')) return;
 
     if (p.stock !== undefined && p.stock !== null && Number(p.stock) <= 0) {
       showToast(`El producto "${p.name || p.title}" está agotado.`, 'warning');
@@ -4898,14 +5672,15 @@ window.ERPBilling = (function () {
     }
 
     const unitPrice = Number(p.price);
-    const taxRate = p.tax !== undefined ? Number(p.tax) : (settings ? Number(settings.defaultTax) : 18);
+    const rawTax = (p.tax !== undefined && p.tax !== null && p.tax !== '') ? Number(p.tax) : NaN;
+    const taxRate = Number.isFinite(rawTax) ? rawTax : getDefaultTaxRate();
     if (!Number.isFinite(unitPrice) || unitPrice < 0 || !Number.isFinite(taxRate) || taxRate < 0 || taxRate > 100) {
       showToast(`El producto "${p.name || p.title}" tiene precio o impuesto inválido.`, 'danger');
       return;
     }
 
     const isCr = Boolean(p._isCreaticos);
-    const sourcePrefix = isPanitas ? 'panitas' : (isCr ? 'creaticos' : 'futunet');
+    const sourcePrefix = isCr ? 'creaticos' : 'futunet';
     const pId = sourcePrefix + '_' + p.id;
     
     const existingIndex = posCart.findIndex(item => item.productId === pId);
@@ -4934,7 +5709,7 @@ window.ERPBilling = (function () {
     if (index < 0 || index >= posCart.length) return;
     const item = posCart[index];
     if (delta > 0) {
-      const originalId = item.productId.replace(/^(creaticos_|futunet_|panitas_)/, '');
+      const originalId = item.productId.replace(/^(creaticos_|futunet_)/, '');
       const prod = products.find(p => p.id === originalId) || 
                    creaticosProducts.find(p => p.id === originalId) || 
                    futunetProducts.find(p => p.id === originalId);
@@ -5686,16 +6461,7 @@ window.ERPBilling = (function () {
     posClient = { id: '', name: 'Consumidor Final', rnc: '' };
     posNcfType = 'none';
     posDocType = 'invoice';
-    if (isPanitas) {
-      const restTable = document.getElementById('pos-restaurant-table');
-      const restClient = document.getElementById('pos-restaurant-client-name');
-      const restNotes = document.getElementById('pos-restaurant-order-notes');
-      const restPriority = document.getElementById('pos-restaurant-priority');
-      if (restTable) restTable.value = '';
-      if (restClient) restClient.value = '';
-      if (restNotes) restNotes.value = '';
-      if (restPriority) restPriority.value = 'normal';
-    }
+    updatePosClientStatus();
   }
 
   function filterPosCategory(cat) {
@@ -5713,30 +6479,53 @@ window.ERPBilling = (function () {
     renderPosProducts();
   }
 
+  function updatePosClientStatus() {
+    const statusEl = document.getElementById('pos-client-status');
+    if (!statusEl) return;
+    const typed = getVal('pos-client-search').trim();
+    if (posClient && posClient.id && (!typed || typed === posClient.name)) {
+      statusEl.textContent = `Cliente seleccionado: ${posClient.name}${posClient.rnc ? ' (' + posClient.rnc + ')' : ''}`;
+      statusEl.style.color = 'var(--success)';
+    } else if (typed) {
+      statusEl.textContent = 'Cliente no seleccionado: elige de la lista o regístralo';
+      statusEl.style.color = '#ef4444';
+    } else {
+      statusEl.textContent = 'Consumidor Final (sin cliente registrado)';
+      statusEl.style.color = 'var(--text-muted)';
+    }
+  }
+
   function searchPosClient(val) {
     const listEl = document.getElementById('pos-client-autocomplete-list');
     if (!listEl) return;
 
-    if (!val.trim()) {
+    const trimmed = String(val || '').trim();
+    if (!trimmed) {
       listEl.style.display = 'none';
       posClient = { id: '', name: 'Consumidor Final', rnc: '' };
       setVal('pos-client-id', '');
       setVal('pos-client-rnc', '');
+      updatePosClientStatus();
       return;
     }
 
-    const cleanVal = val.replace(/[^0-9]/g, '');
+    if (posClient && posClient.id && trimmed !== posClient.name) {
+      posClient = { id: '', name: 'Consumidor Final', rnc: '' };
+      setVal('pos-client-id', '');
+      setVal('pos-client-rnc', '');
+    }
+    updatePosClientStatus();
+
+    const lowerVal = trimmed.toLowerCase();
+    const cleanVal = trimmed.replace(/[^0-9]/g, '');
     const matches = clients.filter(c => {
-      const matchName = c.name.toLowerCase().includes(val.toLowerCase());
-      const cleanRnc = c.rnc ? c.rnc.replace(/[^0-9]/g, '') : '';
-      const matchRnc = cleanRnc && (cleanRnc.includes(cleanVal) || c.rnc.includes(val));
+      const nameStr = String(c.name || '').toLowerCase();
+      const rncStr = String(c.rnc || '');
+      const matchName = nameStr.includes(lowerVal);
+      const cleanRnc = rncStr.replace(/[^0-9]/g, '');
+      const matchRnc = cleanRnc && (cleanRnc.includes(cleanVal) || rncStr.toLowerCase().includes(lowerVal));
       return matchName || (cleanVal.length > 0 && matchRnc);
     });
-
-    if (matches.length === 0) {
-      listEl.style.display = 'none';
-      return;
-    }
 
     listEl.innerHTML = '';
     listEl.style.display = 'block';
@@ -5744,22 +6533,34 @@ window.ERPBilling = (function () {
     matches.forEach(c => {
       const item = document.createElement('div');
       item.className = 'autocomplete-item';
-      item.textContent = c.name + (c.rnc ? ` (RNC: ${c.rnc})` : '');
+      item.textContent = (c.name || '') + (c.rnc ? ` (RNC: ${c.rnc})` : '');
       item.addEventListener('click', () => {
-        setVal('pos-client-search', c.name);
+        setVal('pos-client-search', c.name || '');
         setVal('pos-client-id', c.id);
         setVal('pos-client-rnc', c.rnc || '');
-        posClient = { id: c.id, name: c.name, rnc: c.rnc || '' };
+        posClient = { id: c.id, name: c.name || '', rnc: c.rnc || '' };
         listEl.style.display = 'none';
+        updatePosClientStatus();
       });
       listEl.appendChild(item);
     });
+
+    const createItem = document.createElement('div');
+    createItem.className = 'autocomplete-item pos-create-client-option';
+    createItem.style.fontWeight = '600';
+    createItem.style.color = 'var(--primary)';
+    createItem.textContent = `+ Crear cliente "${trimmed}"`;
+    createItem.addEventListener('click', () => {
+      listEl.style.display = 'none';
+      openNewClientFormFromPos(trimmed);
+    });
+    listEl.appendChild(createItem);
   }
 
-  function openNewClientFormFromPos() {
-    switchPanel('clients');
-    switchSubTab('clients', 'form');
-    openNewClientForm();
+  function openNewClientFormFromPos(prefilledName = '') {
+    const name = String(prefilledName || getVal('pos-client-search') || '').trim();
+    openNewClientForm(name);
+    returnToInvoice = false;
     returnToPos = true;
   }
 
@@ -5840,13 +6641,14 @@ window.ERPBilling = (function () {
   function handleCashSessionAction() {
     if (activeCashSession) {
       // Pop open close register modal
-      setText('cash-close-initial', formatMoney(activeCashSession.initialCash));
+      const initialCash = Number(activeCashSession.initialCash || 0);
+      setText('cash-close-initial', formatMoney(initialCash));
       setText('cash-close-sales-cash', formatMoney(activeCashSession.salesCash || 0));
       setText('cash-close-sales-card', formatMoney(activeCashSession.salesCard || 0));
       setText('cash-close-sales-nfc', formatMoney(activeCashSession.salesNfc || 0));
       setText('cash-close-sales-transfer', formatMoney(activeCashSession.salesTransfer || 0));
       
-      const expected = activeCashSession.initialCash + (activeCashSession.salesCash || 0);
+      const expected = initialCash + (activeCashSession.salesCash || 0);
       setText('cash-close-expected-cash', formatMoney(expected));
       setVal('form-cash-close-real', '');
       setText('cash-close-difference', 'RD$ 0.00');
@@ -5916,16 +6718,26 @@ window.ERPBilling = (function () {
   function calculateCashDifference() {
     if (!activeCashSession) return;
     const realInput = document.getElementById('form-cash-close-real');
-    const realVal = BillingCore.roundMoney(Number(realInput ? realInput.value : 0));
+    const rawStr = realInput ? String(realInput.value).trim() : '';
+    const diffEl = document.getElementById('cash-close-difference');
+    if (!rawStr) {
+      if (diffEl) {
+        diffEl.textContent = formatMoney(0);
+        diffEl.style.color = 'var(--text-main)';
+      }
+      return;
+    }
+    const realVal = BillingCore.roundMoney(Number(rawStr));
+    if (!Number.isFinite(realVal) || realVal < 0) {
+      if (diffEl) {
+        diffEl.textContent = '—';
+        diffEl.style.color = '#ef4444';
+      }
+      return;
+    }
     const expected = BillingCore.roundMoney(Number(activeCashSession.initialCash || 0) + Number(activeCashSession.salesCash || 0));
     const diff = BillingCore.roundMoney(realVal - expected);
 
-    if (!Number.isFinite(realVal) || realVal < 0) {
-      showToast('El efectivo contado debe ser un monto válido mayor o igual a cero.', 'danger');
-      return;
-    }
-
-    const diffEl = document.getElementById('cash-close-difference');
     if (diffEl) {
       diffEl.textContent = formatMoney(diff);
       if (diff === 0) {
@@ -5962,31 +6774,117 @@ window.ERPBilling = (function () {
       const sessionRef = db.collection(collectionCashSessions).doc(activeCashSession.id);
       // Se leen los totales más recientes dentro de la transacción para que el
       // arqueo incluya ventas registradas desde otras pestañas o equipos.
+      let closedSnapshot = null;
+      const closedSessionId = activeCashSession.id;
       await db.runTransaction(async transaction => {
         const freshDoc = await transaction.get(sessionRef);
         if (!freshDoc.exists) throw new Error('La sesión de caja ya no existe.');
         const fresh = freshDoc.data();
         if (fresh.status !== 'open') throw new Error('Esta sesión de caja ya fue cerrada.');
-        const expected = BillingCore.roundMoney(Number(fresh.initialCash || 0) + Number(fresh.salesCash || 0));
+        const expected = BillingCore.expectedCashFor(fresh);
         const roundedReal = BillingCore.roundMoney(realVal);
+        const diff = BillingCore.roundMoney(roundedReal - expected);
         transaction.update(sessionRef, {
           closedAt: firebase.firestore.FieldValue.serverTimestamp(),
+          expectedCash: expected,
           realCash: roundedReal,
-          difference: BillingCore.roundMoney(roundedReal - expected),
+          difference: diff,
           notes: notes,
           status: 'closed',
           closedBy: currentUser.uid
         });
+        closedSnapshot = { ...fresh, id: closedSessionId, expectedCash: expected, realCash: roundedReal, difference: diff, notes: notes, status: 'closed' };
       });
 
       activeCashSession = null;
       updateCashSessionUI();
       closeModal('modal-cash-close');
       showToast('Caja cerrada; el arqueo quedó registrado.', 'success');
+      await showZReport(closedSnapshot);
     } catch (err) {
       console.error('Error closing cash session:', err);
       showToast('Error al cerrar la caja: ' + err.message, 'danger');
     }
+  }
+
+  // ─── REPORTE Z ───
+  let lastZReport = null;
+
+  function formatZDateTime(value) {
+    const ms = BillingCore.extractTimestampMs ? BillingCore.extractTimestampMs(value) : 0;
+    if (!ms) return '';
+    return new Date(ms).toLocaleString('es-DO');
+  }
+
+  async function showZReport(session) {
+    if (!session) return;
+    let invoices = [];
+    try {
+      const snap = await getDB().collection(collectionInvoices).where('cashSessionId', '==', session.id).get();
+      invoices = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    } catch (err) {
+      console.error('Error loading Z report invoices:', err);
+      showToast('No se pudieron cargar las ventas del reporte Z; se mostrará solo el resumen de caja.', 'warning');
+    }
+    const report = BillingCore.buildZReport(session, invoices, {
+      openedAt: formatZDateTime(session.openedAt),
+      closedAt: new Date().toLocaleString('es-DO')
+    });
+    lastZReport = report;
+    renderZReport(report);
+    openModal('modal-z-report');
+  }
+
+  function renderZReport(r) {
+    const diff = r.difference === null ? '—' : formatMoney(r.difference);
+    const rows = [
+      ['Cajero', escapeHTML(r.openedBy || '—')],
+      ['Apertura', escapeHTML(r.openedAt || '—')],
+      ['Cierre', escapeHTML(r.closedAt || '—')],
+      ['Fondo inicial', formatMoney(r.initialCash)],
+      ['Efectivo', formatMoney(r.sessionTotals.cash)],
+      ['Tarjeta / NFC', formatMoney(r.sessionTotals.card)],
+      ['Transferencia / Cheque', formatMoney(r.sessionTotals.transfer)],
+      ['Crédito', formatMoney(r.sessionTotals.credit)],
+      ['Ventas (' + r.salesCount + ')', formatMoney(r.salesTotal)],
+      ['Anulaciones (' + r.cancelledCount + ')', formatMoney(r.cancelledTotal)],
+      ['Efectivo esperado', formatMoney(r.expectedCash)],
+      ['Efectivo contado', r.realCash === null ? '—' : formatMoney(r.realCash)],
+      ['Diferencia', diff]
+    ];
+    const cancelledHtml = r.cancelled.length
+      ? '<h4>Facturas anuladas</h4><ul>' + r.cancelled.map(c => '<li>' + escapeHTML(c.number || c.id) + ' · ' + formatMoney(c.total) + '</li>').join('') + '</ul>'
+      : '';
+    const area = document.getElementById('z-report-print-area');
+    if (!area) return;
+    area.innerHTML = '<h3 class="z-report-title">REPORTE Z · CIERRE DE CAJA</h3>' +
+      '<table class="z-report-table"><tbody>' +
+      rows.map(([k, v]) => '<tr><th scope="row">' + k + '</th><td>' + v + '</td></tr>').join('') +
+      '</tbody></table>' + cancelledHtml +
+      (r.notes ? '<p class="z-report-notes">Notas: ' + escapeHTML(r.notes) + '</p>' : '');
+  }
+
+  function printZReport() {
+    if (!lastZReport) {
+      showToast('No hay reporte Z para imprimir.', 'warning');
+      return;
+    }
+    const restore = () => document.body.classList.remove('printing-z-report');
+    document.body.classList.add('printing-z-report');
+    window.addEventListener('afterprint', restore, { once: true });
+    try {
+      window.print();
+    } finally {
+      window.setTimeout(restore, 1000);
+    }
+  }
+
+  function exportZReportCsv() {
+    if (!lastZReport) {
+      showToast('No hay reporte Z para exportar.', 'warning');
+      return;
+    }
+    downloadCSV('reporte-z-' + (lastZReport.sessionId || 'caja') + '.csv', BillingCore.zReportToCsv(lastZReport));
   }
 
   // ─── DATA EXPORT UTILITIES ───
@@ -6210,11 +7108,13 @@ window.ERPBilling = (function () {
     let csv = 'Código/ID,Descripción,Precio,Impuesto (%),Origen\n';
     products.forEach(p => {
       const origin = p._isCreaticos ? 'Creaticos' : 'Futunet';
+      const rawTax = (p.tax !== undefined && p.tax !== null && p.tax !== '') ? Number(p.tax) : NaN;
+      const taxValue = Number.isFinite(rawTax) ? rawTax : getDefaultTaxRate();
       csv += [
         BillingCore.csvCell(p.id),
         BillingCore.csvCell(p.name || p.title || p.description || ''),
         Number(p.price || 0).toFixed(2),
-        Number(p.tax || 0).toFixed(2),
+        taxValue.toFixed(2),
         BillingCore.csvCell(origin)
       ].join(',') + '\n';
     });
@@ -6223,24 +7123,64 @@ window.ERPBilling = (function () {
     downloadCSV(`Productos_${companyName}_${BillingCore.toLocalDateInput()}.csv`, csv);
   }
 
-  async function checkoutPos(method) {
-    if (!activeCashSession) {
-      showToast('Debes abrir una sesión de caja antes de realizar un cobro.', 'warning');
-      handleCashSessionAction();
-      return;
+  function validatePosClientSelection() {
+    const typed = getVal('pos-client-search').trim();
+    if (typed && (!posClient || !posClient.id || typed !== posClient.name)) {
+      showToast('Selecciona un cliente de la lista, regístralo, o deja el campo vacío para Consumidor Final.', 'danger');
+      document.getElementById('pos-client-search')?.focus();
+      return false;
     }
+    return true;
+  }
+
+  function validatePosCheckoutBeforePayment() {
+    if (!validatePosClientSelection()) return false;
+    if (posDocType === 'invoice') {
+      const activeClient = posClient || { id: '', name: 'Consumidor Final', rnc: '' };
+      const cleanClientRnc = String(activeClient.rnc || '').replace(/\D/g, '');
+      const total = posCartTotals().total;
+      if (['B01', 'B12', 'B14', 'B15'].includes(posNcfType) && ![9, 11].includes(cleanClientRnc.length)) {
+        showToast('Este comprobante requiere seleccionar un cliente con RNC o cédula válido.', 'danger');
+        return false;
+      }
+      if (posNcfType === 'B02' && total >= 250000 && ![9, 11].includes(cleanClientRnc.length)) {
+        showToast('Las facturas de consumo desde RD$250,000 requieren identificar al cliente.', 'danger');
+        return false;
+      }
+      if (NCF_FIELDS[posNcfType]) {
+        try {
+          BillingCore.assertNcfRangeAvailable(settings, posNcfType, BillingCore.toLocalDateInput());
+        } catch (err) {
+          showToast(err && err.message ? err.message : 'Rango NCF no disponible.', 'danger');
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  async function checkoutPos(method) {
+    if (!ensurePosCashSession('realizar un cobro')) return;
 
     if (posCart.length === 0) {
       showToast('El carrito está vacío.', 'warning');
       return;
     }
 
+    if (posDocType === 'quote' || posDocType === 'proforma') {
+      if (!validatePosClientSelection()) return;
+      await processPosSale(method);
+      return;
+    }
+
+    if (!validatePosCheckoutBeforePayment()) return;
+
     const total = posCartTotals().total;
 
     if (method === 'cash') {
       setText('pos-cash-total-to-pay', formatMoney(total));
       setVal('pos-cash-amount-received', total.toFixed(2));
-      setText('pos-cash-change-due', formatMoney(0));
+      calculatePosCashChange();
       openModal('modal-pos-cash-payment');
       setTimeout(() => {
         const input = document.getElementById('pos-cash-amount-received');
@@ -6282,6 +7222,13 @@ window.ERPBilling = (function () {
     }
 
     await processPosSale(method);
+  }
+
+  function setPosCashAmount(amount) {
+    const val = amount === 'exact' ? posCartTotals().total : Number(amount);
+    if (!Number.isFinite(val) || val < 0) return;
+    setVal('pos-cash-amount-received', val.toFixed(2));
+    calculatePosCashChange();
   }
 
   function calculatePosCashChange() {
@@ -6328,6 +7275,7 @@ window.ERPBilling = (function () {
       showToast('El carrito está vacío. Agrega productos antes de procesar.', 'warning');
       return;
     }
+    if (!ensurePosCashSession('registrar la venta')) return;
     if (!['cash', 'card', 'nfc', 'credit'].includes(method)) {
       showToast('Método de pago no válido.', 'danger');
       return;
@@ -6336,6 +7284,7 @@ window.ERPBilling = (function () {
       showToast('Indica la referencia del voucher del terminal físico.', 'danger');
       return;
     }
+    if (!validatePosClientSelection()) return;
     isProcessingPosSale = true;
     let docType = posDocType;
     let ncfType = posNcfType;
@@ -6370,7 +7319,8 @@ window.ERPBilling = (function () {
     itbis = posTotals.itbis;
     const total = posTotals.total;
     const paidAmount = (docType === 'invoice') ? (method === 'credit' ? 0 : total) : 0;
-    const cleanClientRnc = String(posClient.rnc || '').replace(/\D/g, '');
+    const activeClient = posClient || { id: '', name: 'Consumidor Final', rnc: '' };
+    const cleanClientRnc = String(activeClient.rnc || '').replace(/\D/g, '');
     if (docType === 'invoice' && ['B01', 'B12', 'B14', 'B15'].includes(ncfType) && ![9, 11].includes(cleanClientRnc.length)) {
       isProcessingPosSale = false;
       showToast('Este comprobante requiere seleccionar un cliente con RNC o cédula válido.', 'danger');
@@ -6383,19 +7333,29 @@ window.ERPBilling = (function () {
     }
 
     const localDate = BillingCore.toLocalDateInput();
+    const registeredClient = activeClient.id ? clients.find(c => c.id === activeClient.id) : null;
+    const creditDays = Math.max(1, Math.trunc(Number((registeredClient && registeredClient.creditDays) || (activeClient && activeClient.creditDays) || (settings && settings.defaultCreditDays) || 30)));
+    let invoiceDueDate = localDate;
+    let invoicePaymentTerms = 'Contado';
+    if (docType === 'invoice' && method === 'credit') {
+      const dueObj = BillingCore.parseDateOnly(localDate) || new Date();
+      dueObj.setDate(dueObj.getDate() + creditDays);
+      invoiceDueDate = BillingCore.toLocalDateInput(dueObj);
+      invoicePaymentTerms = `${creditDays} días`;
+    }
 
     const invoiceData = {
       docType: docType,
       companyCode: activeCompanyCode,
       type: docType,
-      clientId: posClient.id || 'anonymous',
-      clientName: sanitizeErpInput(posClient.name, 150),
-      clientRnc: sanitizeErpInput(posClient.rnc, 30),
-      customerSnapshot: invoiceCustomerSnapshot(posClient.id, { name: posClient.name, rnc: posClient.rnc }),
+      clientId: activeClient.id || 'anonymous',
+      clientName: sanitizeErpInput(activeClient.name || 'Consumidor Final', 150),
+      clientRnc: sanitizeErpInput(activeClient.rnc || '', 30),
+      customerSnapshot: invoiceCustomerSnapshot(activeClient.id, { name: activeClient.name || 'Consumidor Final', rnc: activeClient.rnc || '' }),
       issuerSnapshot: invoiceIssuerSnapshot('general'),
       fiscalSchemaVersion: 2,
       date: localDate,
-      dueDate: localDate,
+      dueDate: invoiceDueDate,
       subtotal: subtotal,
       discountPct: 0,
       discountAmount: 0,
@@ -6407,7 +7367,7 @@ window.ERPBilling = (function () {
       ncfType: (docType === 'quote' || docType === 'proforma') ? 'none' : ncfType,
       ncf: '',
       items: items,
-      paymentTerms: method === 'credit' ? 'Crédito' : 'Contado',
+      paymentTerms: invoicePaymentTerms,
       paymentMethod: method,
       createdBy: currentUser.uid,
       updatedBy: currentUser.uid,
@@ -6496,6 +7456,7 @@ window.ERPBilling = (function () {
         }
 
         invoiceData.invoiceNumber = freshInvoiceNum;
+        invoiceData.number = freshInvoiceNum;
         invoiceData.ncf = (docType === 'quote' || docType === 'proforma') ? '' : freshNcf;
 
         const inventoryEffects = [];
@@ -6656,7 +7617,7 @@ window.ERPBilling = (function () {
       const invoiceId = createdDocId;
       
       clearPosCart();
-      await viewInvoice(invoiceId);
+      await viewInvoice(invoiceId, { fromPos: true });
       const printFormatSelect = document.getElementById('print-format-select');
       if (printFormatSelect) {
         printFormatSelect.value = 'ticket';
@@ -6769,17 +7730,8 @@ window.ERPBilling = (function () {
   function handleScannedBarcode(code) {
     const searchCode = code.trim().toLowerCase();
     
-    let match = creaticosProducts.find(p => 
-      (p.barcode && p.barcode.toLowerCase() === searchCode) || 
-      (p.sku && p.sku.toLowerCase() === searchCode)
-    );
-
-    if (!match) {
-      match = futunetProducts.find(p => 
-        (p.barcode && p.barcode.toLowerCase() === searchCode) || 
-        (p.sku && p.sku.toLowerCase() === searchCode)
-      );
-    }
+    const match = BillingCore.matchPosProductByCode(creaticosProducts, searchCode) ||
+      BillingCore.matchPosProductByCode(futunetProducts, searchCode);
 
     if (match) {
       addPosCartItem(match);
@@ -6970,14 +7922,30 @@ window.ERPBilling = (function () {
   async function downloadInvoicePDF() {
     const element = document.getElementById('invoice-print-area');
     if (!element) return;
+    if (typeof html2pdf !== 'function') {
+      showToast('El generador de PDF no está disponible en este momento. Usa Imprimir / PDF.', 'danger');
+      return;
+    }
 
     const invoiceNum = getText('view-invoice-number') || 'Documento';
     const documentTitle = String(document.querySelector('.billing-meta-box h3')?.textContent || 'Factura').toLocaleLowerCase('es');
-    const filenamePrefix = documentTitle.includes('cotiz') ? 'Cotizacion' : (documentTitle.includes('proforma') ? 'Proforma' : 'Factura');
-    if (!element.classList.contains('print-format-ticket')) await applyAdaptivePrintLayout();
+    const filenamePrefix = documentTitle.includes('cotiz')
+      ? 'Cotizacion'
+      : (documentTitle.includes('proforma')
+        ? 'Proforma'
+        : (documentTitle.includes('crédito') || documentTitle.includes('credito')
+          ? 'Nota_Credito'
+          : (documentTitle.includes('débito') || documentTitle.includes('debito')
+            ? 'Nota_Debito'
+            : 'Factura')));
+    const isTicket = element.classList.contains('print-format-ticket');
+    if (!isTicket) await applyAdaptivePrintLayout();
 
+    const captureWidth = isTicket ? 302 : 760;
     const opt = {
-      margin: [LETTER_PAGE_MARGIN_MM, LETTER_PAGE_MARGIN_MM, LETTER_PAGE_MARGIN_MM, LETTER_PAGE_MARGIN_MM],
+      margin: isTicket
+        ? [2, 2, 2, 2]
+        : [LETTER_PAGE_MARGIN_MM, LETTER_PAGE_MARGIN_MM, LETTER_PAGE_MARGIN_MM, LETTER_PAGE_MARGIN_MM],
       filename: `${filenamePrefix}_${invoiceNum}.pdf`,
       image: { type: 'jpeg', quality: 0.98 },
       html2canvas: {
@@ -6985,8 +7953,8 @@ window.ERPBilling = (function () {
         useCORS: true,
         logging: false,
         backgroundColor: '#ffffff',
-        windowWidth: 760,
-        width: 760,
+        windowWidth: captureWidth,
+        width: captureWidth,
         x: 0,
         y: 0,
         scrollX: 0,
@@ -6997,7 +7965,9 @@ window.ERPBilling = (function () {
         mode: ['css', 'legacy'],
         avoid: ['.invoice-header', '.invoice-billing-details', '.invoice-footer-wrapper', '.invoice-signatures-area', 'tr']
       },
-      jsPDF: { unit: 'mm', format: 'letter', orientation: 'portrait' }
+      jsPDF: isTicket
+        ? { unit: 'mm', format: [80, 297], orientation: 'portrait' }
+        : { unit: 'mm', format: 'letter', orientation: 'portrait' }
     };
 
     showToast('Generando PDF optimizado...', 'info');
@@ -7029,97 +7999,111 @@ window.ERPBilling = (function () {
   }
 
   function editQuote(id) {
-    const inv = invoices.find(i => i.id === id);
+    const inv = resolveInvoiceRecord(id);
     if (!inv) return;
     if (inv.status === 'converted' || ['accepted', 'converted'].includes(inv.workflowStatus)) {
       showToast('Este documento está bloqueado por aceptación o conversión. Puedes duplicarlo para continuar.', 'warning');
       return;
     }
-    if (inv.docType === 'invoice' && (inv.ncf || inv.inventoryPostedAt || Number(inv.paidAmount || 0) > 0)) {
-      showToast('Una factura fiscal, contabilizada en inventario o con cobros no puede editarse.', 'danger');
+    if (inv.docType === 'invoice' && !isEditableUnpostedInvoice(inv)) {
+      showToast('Una factura fiscal, contabilizada en inventario, heredada, con ajustes o con cobros no puede editarse.', 'danger');
       return;
     }
 
-    conversionSourceId = null;
-    editingInvoiceId = id;
-    editingInvoiceNumber = inv.invoiceNumber || inv.number || id;
+    const prevInitializing = isInitializingForm;
+    isInitializingForm = true;
+    try {
+      conversionSourceId = null;
+      editingInvoiceId = id;
+      editingInvoiceNumber = inv.invoiceNumber || inv.number || id;
 
-    switchPanel('invoices');
-    switchSubTab('invoices', 'form');
+      switchPanel('invoices');
+      switchSubTab('invoices', 'form');
 
-    const titleEl = document.getElementById('invoice-form-title');
-    if (titleEl) {
-      if (inv.docType === 'quote') {
-        titleEl.textContent = 'Editar Cotización';
-      } else if (inv.docType === 'proforma') {
-        titleEl.textContent = 'Editar Proforma';
-      } else {
-        titleEl.textContent = 'Editar Factura';
+      const titleEl = document.getElementById('invoice-form-title');
+      if (titleEl) {
+        if (inv.docType === 'quote') {
+          titleEl.textContent = 'Editar Cotización';
+        } else if (inv.docType === 'proforma') {
+          titleEl.textContent = 'Editar Proforma';
+        } else {
+          titleEl.textContent = 'Editar Factura';
+        }
       }
-    }
 
-    const submitBtn = document.querySelector('#invoice-editor-form button[type="submit"]');
-    if (submitBtn) {
-      submitBtn.textContent = 'Guardar Cambios';
-    }
+      const submitBtn = document.querySelector('#invoice-editor-form button[type="submit"]');
+      if (submitBtn) {
+        submitBtn.textContent = 'Guardar Cambios';
+      }
 
-    // Populate fields
-    setVal('form-invoice-id', inv.id);
-    setVal('form-invoice-client-name', inv.clientName);
-    setVal('form-invoice-client-id', inv.clientId);
-    setVal('form-invoice-client-rnc', inv.clientRnc || '');
-    const snap = inv.customerSnapshot || {};
-    const clientPhoneInput = document.getElementById('form-invoice-client-phone');
-    if (clientPhoneInput) clientPhoneInput.value = snap.phone || inv.clientPhone || '';
-    const clientEmailInput = document.getElementById('form-invoice-client-email');
-    if (clientEmailInput) clientEmailInput.value = snap.email || inv.clientEmail || '';
-    const clientAddressInput = document.getElementById('form-invoice-client-address');
-    if (clientAddressInput) clientAddressInput.value = snap.address || inv.clientAddress || '';
-    setVal('form-invoice-date', inv.date);
-    setVal('form-invoice-due-date', inv.dueDate);
+      // Populate fields
+      setVal('form-invoice-id', inv.id);
+      setVal('form-invoice-client-name', inv.clientName);
+      setVal('form-invoice-client-id', inv.clientId);
+      setVal('form-invoice-client-rnc', inv.clientRnc || '');
+      const snap = inv.customerSnapshot || {};
+      const clientPhoneInput = document.getElementById('form-invoice-client-phone');
+      if (clientPhoneInput) clientPhoneInput.value = snap.phone || inv.clientPhone || '';
+      const clientEmailInput = document.getElementById('form-invoice-client-email');
+      if (clientEmailInput) clientEmailInput.value = snap.email || inv.clientEmail || '';
+      const clientAddressInput = document.getElementById('form-invoice-client-address');
+      if (clientAddressInput) clientAddressInput.value = snap.address || inv.clientAddress || '';
+      setVal('form-invoice-date', inv.date);
+      setVal('form-invoice-due-date', inv.dueDate);
 
-    const divisionSelect = document.getElementById('form-invoice-division');
-    if (divisionSelect) {
-      divisionSelect.value = inv.division || 'general';
-    }
+      const divisionSelect = document.getElementById('form-invoice-division');
+      if (divisionSelect) {
+        divisionSelect.value = inv.division || 'general';
+      }
 
-    const docTypeSelect = document.getElementById('form-invoice-doc-type');
-    if (docTypeSelect) {
-      docTypeSelect.value = inv.docType;
-      handleDocTypeChange(inv.docType);
-    }
+      const docTypeSelect = document.getElementById('form-invoice-doc-type');
+      if (docTypeSelect) {
+        docTypeSelect.value = inv.docType;
+        handleDocTypeChange(inv.docType);
+      }
 
-    const ncfTypeSelect = document.getElementById('form-invoice-ncf-type');
-    if (ncfTypeSelect) {
-      ncfTypeSelect.value = inv.ncfType || 'none';
-    }
-    
-    const ncfInput = document.getElementById('form-invoice-ncf');
-    if (ncfInput) {
-      ncfInput.value = inv.ncf || '';
-    }
+      const ncfTypeSelect = document.getElementById('form-invoice-ncf-type');
+      if (ncfTypeSelect) {
+        ncfTypeSelect.value = inv.docType === 'invoice' ? 'none' : (inv.ncfType || 'none');
+        if (inv.docType === 'invoice') {
+          ncfTypeSelect.disabled = true;
+          ncfTypeSelect.setAttribute('disabled', 'true');
+        }
+      }
+      
+      const ncfInput = document.getElementById('form-invoice-ncf');
+      if (ncfInput) {
+        ncfInput.value = inv.docType === 'invoice' ? '' : (inv.ncf || '');
+        if (inv.docType === 'invoice') {
+          ncfInput.readOnly = true;
+          ncfInput.setAttribute('readonly', 'true');
+        }
+      }
 
-    // Populate discount, terms, notes
-    const paymentTermsSelect = document.getElementById('form-invoice-payment-terms');
-    if (paymentTermsSelect) paymentTermsSelect.value = inv.paymentTerms || 'Contado';
+      // Populate discount, terms, notes
+      const paymentTermsSelect = document.getElementById('form-invoice-payment-terms');
+      if (paymentTermsSelect) paymentTermsSelect.value = inv.paymentTerms || 'Contado';
 
-    const invoiceNotesInput = document.getElementById('form-invoice-notes');
-    if (invoiceNotesInput) invoiceNotesInput.value = inv.notes || '';
+      const invoiceNotesInput = document.getElementById('form-invoice-notes');
+      if (invoiceNotesInput) invoiceNotesInput.value = inv.notes || '';
 
-    const discountPctInput = document.getElementById('form-invoice-discount-pct');
-    if (discountPctInput) discountPctInput.value = inv.discountPct || 0;
+      const discountPctInput = document.getElementById('form-invoice-discount-pct');
+      if (discountPctInput) discountPctInput.value = inv.discountPct || 0;
 
-    // Populate items
-    const tbody = document.getElementById('invoice-form-items-body');
-    if (tbody) tbody.innerHTML = '';
+      // Populate items
+      const tbody = document.getElementById('invoice-form-items-body');
+      if (tbody) tbody.innerHTML = '';
 
-    if (inv.items && inv.items.length > 0) {
-      inv.items.forEach(item => {
-        addInvoiceFormItemRow(item, { skipRecalc: true });
-      });
-      calculateInvoiceTotals();
-    } else {
-      addInvoiceFormItemRow();
+      if (inv.items && inv.items.length > 0) {
+        inv.items.forEach(item => {
+          addInvoiceFormItemRow(item, { skipRecalc: true });
+        });
+        calculateInvoiceTotals();
+      } else {
+        addInvoiceFormItemRow();
+      }
+    } finally {
+      isInitializingForm = prevInitializing;
     }
   }
 
@@ -7138,9 +8122,15 @@ window.ERPBilling = (function () {
 
   function populateInvoiceForm(source, options = {}) {
     const documentData = options.asNew ? cloneAsNewDocument(source) : (source || {});
-    clearInvoiceForm();
-    switchPanel('invoices');
-    switchSubTab('invoices', 'form');
+    const prevInitializing = isInitializingForm;
+    isInitializingForm = true;
+    try {
+      clearInvoiceForm();
+      switchPanel('invoices');
+      switchSubTab('invoices', 'form');
+    } finally {
+      isInitializingForm = prevInitializing;
+    }
 
     const docType = ['invoice', 'quote', 'proforma'].includes(documentData.docType) ? documentData.docType : 'quote';
     const today = BillingCore.toLocalDateInput();
@@ -7182,15 +8172,31 @@ window.ERPBilling = (function () {
     if (divisionSelect) divisionSelect.value = documentData.division || 'general';
 
     const ncfTypeSelect = document.getElementById('form-invoice-ncf-type');
-    if (ncfTypeSelect) {
-      ncfTypeSelect.value = documentData.ncfType || 'none';
-      if (docType === 'invoice') {
-        handleNcfTypeChange(ncfTypeSelect.value);
-      }
-    }
     const ncfInput = document.getElementById('form-invoice-ncf');
-    if (ncfInput && documentData.ncf) {
-      ncfInput.value = documentData.ncf;
+    const isEditingExistingInvoice = Boolean(editingInvoiceId && docType === 'invoice');
+    if (isEditingExistingInvoice) {
+      if (ncfTypeSelect) {
+        ncfTypeSelect.value = 'none';
+        ncfTypeSelect.disabled = true;
+        ncfTypeSelect.setAttribute('disabled', 'true');
+      }
+      if (ncfInput) {
+        ncfInput.value = '';
+        ncfInput.readOnly = true;
+        ncfInput.setAttribute('readonly', 'true');
+      }
+    } else {
+      if (ncfTypeSelect) {
+        ncfTypeSelect.value = documentData.ncfType || 'none';
+        if (docType === 'invoice') {
+          ncfTypeSelect.disabled = false;
+          ncfTypeSelect.removeAttribute('disabled');
+          handleNcfTypeChange(ncfTypeSelect.value);
+        }
+      }
+      if (ncfInput && documentData.ncf) {
+        ncfInput.value = documentData.ncf;
+      }
     }
 
     const paymentTermsSelect = document.getElementById('form-invoice-payment-terms');
@@ -7229,7 +8235,7 @@ window.ERPBilling = (function () {
   }
 
   function duplicateDocument(id) {
-    const source = invoices.find(item => item.id === id);
+    const source = resolveInvoiceRecord(id);
     if (!source) {
       showToast('No se encontró el documento que deseas duplicar.', 'danger');
       return;
@@ -7245,7 +8251,7 @@ window.ERPBilling = (function () {
   function getBillingSnapshot() {
     return {
       companyCode: activeCompanyCode,
-      prefix: isCreaticos ? 'creaticos' : (isPanitas ? 'panitas' : 'futunet'),
+      prefix: isCreaticos ? 'creaticos' : 'futunet',
       settings,
       invoices,
       clients,
@@ -7270,10 +8276,16 @@ window.ERPBilling = (function () {
       return;
     }
 
-    switchPanel('invoices');
-    switchSubTab('invoices', 'form');
-    // Limpia cualquier edición previa para que la conversión cree una factura nueva.
-    clearInvoiceForm();
+    const prevInitializing = isInitializingForm;
+    isInitializingForm = true;
+    try {
+      switchPanel('invoices');
+      switchSubTab('invoices', 'form');
+      // Limpia cualquier edición previa para que la conversión cree una factura nueva.
+      clearInvoiceForm();
+    } finally {
+      isInitializingForm = prevInitializing;
+    }
     conversionSourceId = id;
     const convertSubmitBtn = document.querySelector('#invoice-editor-form button[type="submit"]');
     if (convertSubmitBtn) convertSubmitBtn.textContent = 'Guardar Factura';
@@ -7324,8 +8336,8 @@ window.ERPBilling = (function () {
         price: item.price,
         qty: item.qty,
         tax: item.tax,
-        taxMode: item.taxMode,
-        taxRate: item.taxRate,
+        taxMode: item.taxMode || item.taxType,
+        taxRate: item.taxRate != null ? item.taxRate : item.itbisRate,
         discount: item.discount,
         unitCost: item.unitCost
       }, { skipRecalc: true });
@@ -7342,8 +8354,10 @@ window.ERPBilling = (function () {
       return;
     }
 
-    const total = Number(inv.total);
-    const paid = Number(inv.paidAmount || 0);
+    const total = invoiceNetTotal(inv);
+    const paid = typeof BillingCore.invoiceEffectivePaid === 'function'
+      ? BillingCore.invoiceEffectivePaid(inv)
+      : Math.max(0, BillingCore.roundMoney(Number(inv.paidAmount || 0) - Number(inv.refundedAmount || 0)));
     const balance = invoiceBalance(inv);
     if (balance <= 0) {
       showToast('La factura no tiene balance pendiente.', 'info');
@@ -7382,15 +8396,59 @@ window.ERPBilling = (function () {
       // Un 0% (producto exento) es válido: no debe caer al ITBIS por defecto.
       const storedPercent = taxInput.dataset.percent;
       const parsedPercent = storedPercent === undefined || storedPercent === '' ? NaN : Number(storedPercent);
-      const taxPercent = Number.isFinite(parsedPercent) ? parsedPercent : (settings ? Number(settings.defaultTax) : 18);
+      const taxPercent = Number.isFinite(parsedPercent) ? parsedPercent : getDefaultTaxRate();
       taxInput.value = (netAmount * (taxPercent / 100)).toFixed(2);
+    } else if (taxInput && taxInput.dataset.override === 'true') {
+      const rawTaxVal = Number(taxInput.value);
+      const taxVal = Number.isFinite(rawTaxVal) ? Math.max(0, rawTaxVal) : 0;
+      taxInput.dataset.percent = netAmount > 0 ? String(Number(((taxVal / netAmount) * 100).toFixed(6))) : '';
     }
     calculateInvoiceFormTotals();
   }
 
   function handleRowTaxChange(el) {
+    if (!el) return;
     el.dataset.override = 'true';
+    delete el.dataset.prevPercent;
+    const tr = el.closest('tr');
+    if (tr) {
+      const price = Math.max(0, Math.min(999999999, Number(tr.querySelector('.row-price')?.value) || 0));
+      const rawQty = Number(tr.querySelector('.row-qty')?.value);
+      const qty = Number.isFinite(rawQty) ? Math.max(0, Math.min(999999, rawQty)) : 0;
+      const discountInput = tr.querySelector('.row-discount');
+      const rawDiscount = discountInput ? Number(discountInput.value) : 0;
+      const discountPct = Number.isFinite(rawDiscount) ? Math.min(100, Math.max(0, rawDiscount)) : 0;
+      const netAmount = Math.max(0, (price * qty) * (1 - discountPct / 100));
+      const rawTaxVal = Number(el.value);
+      const taxVal = Number.isFinite(rawTaxVal) ? Math.max(0, rawTaxVal) : 0;
+      el.dataset.percent = netAmount > 0 ? String(Number(((taxVal / netAmount) * 100).toFixed(6))) : '';
+    }
+    const rateSelect = tr ? tr.querySelector('.row-tax-rate') : null;
+    if (rateSelect) {
+      rateSelect.value = 'custom';
+    }
     calculateInvoiceFormTotals();
+  }
+
+  function handleRowTaxRateChange(selectEl) {
+    if (!selectEl) return;
+    const tr = selectEl.closest('tr');
+    if (!tr) return;
+    if (selectEl.value === 'custom') return;
+    const rate = Number(selectEl.value);
+    if (!Number.isFinite(rate) || rate < 0 || rate > 100) return;
+    const taxInput = tr.querySelector('.row-tax');
+    if (taxInput) {
+      delete taxInput.dataset.prevPercent;
+      taxInput.dataset.percent = String(rate);
+      taxInput.dataset.override = 'false';
+      handleRowPriceQtyChange(taxInput);
+    } else {
+      calculateInvoiceFormTotals();
+    }
+    if (window.ERPBillingWorkflows && typeof window.ERPBillingWorkflows.scheduleDraftSave === 'function') {
+      window.ERPBillingWorkflows.scheduleDraftSave();
+    }
   }
 
   function removeAllRowTaxes() {
@@ -7399,9 +8457,18 @@ window.ERPBilling = (function () {
     const rows = tbody.querySelectorAll('tr');
     rows.forEach(tr => {
       const taxInput = tr.querySelector('.row-tax');
+      const rateSelect = tr.querySelector('.row-tax-rate');
       if (taxInput) {
+        if (taxInput.dataset.prevPercent === undefined) {
+          const currentPct = taxInput.dataset.percent;
+          taxInput.dataset.prevPercent = (currentPct !== undefined && currentPct !== '') ? currentPct : String(getDefaultTaxRate());
+        }
         taxInput.value = '0.00';
-        taxInput.dataset.override = 'true';
+        taxInput.dataset.override = 'false';
+        taxInput.dataset.percent = '0';
+      }
+      if (rateSelect) {
+        rateSelect.value = '0';
       }
     });
     calculateInvoiceFormTotals();
@@ -7417,8 +8484,17 @@ window.ERPBilling = (function () {
     const rows = tbody.querySelectorAll('tr');
     rows.forEach(tr => {
       const taxInput = tr.querySelector('.row-tax');
+      const rateSelect = tr.querySelector('.row-tax-rate');
       if (taxInput) {
+        if (taxInput.dataset.prevPercent !== undefined) {
+          taxInput.dataset.percent = taxInput.dataset.prevPercent;
+          delete taxInput.dataset.prevPercent;
+        }
         taxInput.dataset.override = 'false';
+        if (rateSelect) {
+          const rateKey = String(taxInput.dataset.percent ?? getDefaultTaxRate());
+          rateSelect.value = ['0', '16', '18'].includes(rateKey) ? rateKey : 'custom';
+        }
         handleRowPriceQtyChange(taxInput);
       }
     });
@@ -7429,16 +8505,16 @@ window.ERPBilling = (function () {
     showToast('Se restableció el ITBIS en todos los artículos.', 'success');
   }
 
-  async function searchClientByRnc(rnc, context = 'invoice-form') {
+  async function searchClientByRnc(rnc, context = 'invoice-form', triggerEl = null) {
     const cleanRnc = String(rnc).replace(/[^0-9]/g, '');
     if (!cleanRnc || (cleanRnc.length !== 9 && cleanRnc.length !== 11)) {
       showToast('Introduce un RNC válido de 9 u 11 dígitos.', 'warning');
       return;
     }
 
-    // Find the button inside the event target context
-    const eventTarget = (typeof event !== 'undefined' && event && event.target) ? event.target : (window.event && window.event.target ? window.event.target : null);
-    const btn = (eventTarget && typeof eventTarget.closest === 'function') ? eventTarget.closest('button') : (eventTarget instanceof HTMLElement ? eventTarget : null);
+    const btn = (triggerEl && typeof triggerEl.closest === 'function')
+      ? triggerEl.closest('button')
+      : document.querySelector(context === 'client-form' ? '#panel-clients [data-rnc-lookup]' : '#panel-invoices [data-rnc-lookup]');
     let originalText = '';
     if (btn && btn instanceof HTMLElement) {
       originalText = btn.innerHTML;
@@ -7449,7 +8525,7 @@ window.ERPBilling = (function () {
     try {
       const data = await lookupRncSecure(cleanRnc);
 
-      if (data.nombre_razon_social) {
+      if (data && !data.error && data.nombre_razon_social) {
         const nombre = data.nombre_razon_social;
         const nombreComercial = data.nombre_comercial ? ` (${data.nombre_comercial})` : '';
         const fullName = nombre + (data.nombre_comercial && data.nombre_comercial !== nombre ? nombreComercial : '');
@@ -7493,6 +8569,8 @@ window.ERPBilling = (function () {
     // Invoices
     renderInvoicesTable: renderInvoicesTable,
     applyInvoiceFilters: applyInvoiceFilters,
+    setInvoiceStatusFilter: setInvoiceStatusFilter,
+    resetInvoiceFilters: resetInvoiceFilters,
     loadMoreBillingHistory: loadMoreBillingHistory,
     openNewInvoiceForm: openNewInvoiceForm,
     clearInvoiceForm: clearInvoiceForm,
@@ -7509,8 +8587,18 @@ window.ERPBilling = (function () {
     searchClientAutocomplete: searchClientAutocomplete,
     handleNcfTypeChange: handleNcfTypeChange,
     handleDocTypeChange: handleDocTypeChange,
+    handlePaymentTermsChange: handlePaymentTermsChange,
+    handleInvoiceDateChange: handleInvoiceDateChange,
     saveInvoice: saveInvoice,
     viewInvoice: viewInvoice,
+    editCurrentInvoice: editCurrentInvoice,
+    duplicateCurrentInvoice: duplicateCurrentInvoice,
+    openCurrentFiscalAdjustment: openCurrentFiscalAdjustment,
+    cancelCurrentInvoice: cancelCurrentInvoice,
+    openCurrentInvoiceHistory: openCurrentInvoiceHistory,
+    viewCurrentInvoiceClient: viewCurrentInvoiceClient,
+    shareCurrentInvoice: shareCurrentInvoice,
+    startNewPosSale: startNewPosSale,
     cancelInvoice: cancelInvoice,
     openFiscalAdjustment: openFiscalAdjustment,
     handleFiscalAdjustmentTypeChange: handleFiscalAdjustmentTypeChange,
@@ -7526,6 +8614,7 @@ window.ERPBilling = (function () {
     handlePrintFormatChange: handlePrintFormatChange,
     handleRowPriceQtyChange: handleRowPriceQtyChange,
     handleRowTaxChange: handleRowTaxChange,
+    handleRowTaxRateChange: handleRowTaxRateChange,
     removeAllRowTaxes: removeAllRowTaxes,
     restoreAllRowTaxes: restoreAllRowTaxes,
     searchClientByRnc: searchClientByRnc,
@@ -7546,8 +8635,11 @@ window.ERPBilling = (function () {
     changePosCartItemQty: changePosCartItemQty,
     removePosCartItem: removePosCartItem,
     calculatePosCashChange: calculatePosCashChange,
+    setPosCashAmount: setPosCashAmount,
     confirmPosCashPayment: confirmPosCashPayment,
     handleCashSessionAction: handleCashSessionAction,
+    printZReport: printZReport,
+    exportZReportCsv: exportZReportCsv,
     openCashSession: openCashSession,
     closeCashSession: closeCashSession,
     calculateCashDifference: calculateCashDifference,
@@ -7573,6 +8665,8 @@ window.ERPBilling = (function () {
 
     // Clients
     renderClientsTable: renderClientsTable,
+    applyClientFilters: applyClientFilters,
+    openNewInvoiceForClient: openNewInvoiceForClient,
     viewClientProfile: viewClientProfile,
     openNewClientForm: openNewClientForm,
     openEditClientForm: openEditClientForm,
@@ -7585,6 +8679,7 @@ window.ERPBilling = (function () {
 
     // Products
     renderProductsTable: renderProductsTable,
+    applyProductFilters: applyProductFilters,
     openNewProductForm: openNewProductForm,
     openEditProductForm: openEditProductForm,
     openNewProductModal: openNewProductForm, // backward compatibility
@@ -7594,6 +8689,7 @@ window.ERPBilling = (function () {
     handleModalSourceChange: handleModalSourceChange,
 
     // Settings
+    switchSettingsTab: switchSettingsTab,
     loadSettingsForm: loadSettingsForm,
     saveSettings: saveSettings,
 

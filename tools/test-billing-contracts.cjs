@@ -252,6 +252,8 @@ test('facturación usa paginación de servidor y evita eventos HTML ejecutables'
   assert.match(billing, /\.limit\(DATA_PAGE_SIZE\)/);
   assert.match(billing, /\.startAfter\(invoiceHistoryCursor\)/);
   assert.match(billingHtml, /billing-events\.js/);
+  assert.match(billingHtml, /billing-bootstrap\.js/);
+  assert.doesNotMatch(billingHtml, /<script\b(?![^>]*\bsrc=)/i);
   assert.match(billingEvents, /allowedMethods/);
   assert.match(billingEvents, /'restoreAllRowTaxes'/);
   assert.match(billing, /getDocumentModificationTime/);
@@ -271,6 +273,7 @@ test('la sesión de facturación renueva permisos y evita módulos privados obso
   const serviceWorker = fs.readFileSync(path.join(root, 'sw.js'), 'utf8');
   assert.match(serviceWorker, /privateScripts/);
   assert.match(serviceWorker, /'\/js\/facturacion\.js'/);
+  assert.match(serviceWorker, /'\/js\/billing-bootstrap\.js'/);
 });
 
 test('la cobranza incluye estados de cuenta, recordatorios y recurrencia revisable', () => {
@@ -281,4 +284,18 @@ test('la cobranza incluye estados de cuenta, recordatorios y recurrencia revisab
   assert.match(billingHtml, /id="commercial-reminders-list"/);
   assert.match(billingHtml, /id="commercial-stock-suggestions"/);
   assert.match(billingHtml, /id="commercial-compliance-checks"/);
+});
+
+test('todos los manejadores data-erp-* de facturacion.html están autorizados en billing-events.js', () => {
+  const re = /data-erp-(?:click|change|input|submit)="(ERPBilling|ERPExtensions|ERPBillingWorkflows)\.([A-Za-z0-9_]+)\(/g;
+  const missing = new Set();
+  let match;
+  while ((match = re.exec(billingHtml)) !== null) {
+    const [, ns, method] = match;
+    const nsBlock = billingEvents.match(new RegExp(`${ns}:\\s*new Set\\(\\[([\\s\\S]*?)\\]\\)`));
+    if (!nsBlock || !new RegExp(`['"]${method}['"]`).test(nsBlock[1])) {
+      missing.add(`${ns}.${method}`);
+    }
+  }
+  assert.deepEqual([...missing], [], `Métodos faltantes en billing-events.js: ${[...missing].join(', ')}`);
 });

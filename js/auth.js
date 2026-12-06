@@ -194,7 +194,7 @@
     // Verify companyCode if provided
     if (companyCode) {
       const codeUpper = companyCode.trim().toUpperCase() === 'FUTUNET' ? 'FUTUNETSRL' : companyCode.trim().toUpperCase();
-      const supportedCompanies = ['CREATICOS', 'FUTUNETSRL', 'PANITAS'];
+      const supportedCompanies = ['CREATICOS', 'FUTUNETSRL'];
       const roles = Array.from(new Set([
         currentUserData ? (currentUserData.role || 'user') : 'user',
         ...((currentUserData && Array.isArray(currentUserData.roles)) ? currentUserData.roles : [])
