@@ -4191,6 +4191,7 @@
     try {
       var paymentRef = db.collection('internet_payments').doc(currentSelectedPaymentId);
       var auditRef = db.collection('audit_logs').doc();
+      var approvedPayment = null;
 
       await db.runTransaction(async function (transaction) {
         var paymentSnapshot = await transaction.get(paymentRef);
@@ -4200,6 +4201,12 @@
 
         var clientRef = paymentData.userId ? db.collection('users').doc(paymentData.userId) : null;
         var clientSnapshot = clientRef ? await transaction.get(clientRef) : null;
+        approvedPayment = {
+          uid: paymentData.userId || '',
+          paymentId: paymentRef.id,
+          submittedAt: paymentData.timestamp && paymentData.timestamp.toDate ? paymentData.timestamp.toDate() : new Date(),
+          wasSuspended: Boolean(clientSnapshot && clientSnapshot.exists && clientSnapshot.data().internetStatus === 'suspended')
+        };
 
         transaction.update(paymentRef, {
           status: 'approved',
@@ -4221,8 +4228,22 @@
       showToast('Pago verificado y aprobado con éxito', 'success');
       closeModal('internet-voucher-detail-modal');
       loadInternetPayments();
+      awardInternetLoyalty(approvedPayment);
     } catch (error) {
       showToast('Error al aprobar pago: ' + error.message, 'error');
+    }
+  }
+
+  // Fidelidad: la mensualidad pagada dentro del mes suma puntos (no bloquea la aprobación).
+  async function awardInternetLoyalty(approvedPayment) {
+    if (!approvedPayment || !approvedPayment.uid || !window.FutunetLoyalty) return;
+    try {
+      var result = await window.FutunetLoyalty.awardOnTimeInternet(approvedPayment);
+      if (result && !result.skipped) {
+        showToast('Fidelidad: +' + result.points + ' puntos por pagar la mensualidad a tiempo', 'success');
+      }
+    } catch (error) {
+      console.warn('Fidelidad: no se pudieron otorgar los puntos del pago de internet', error);
     }
   }
 

@@ -1,0 +1,106 @@
+/* Futunet Fidelidad — tarjeta del cliente (Mi cuenta) y panel de caja (Facturación) */
+
+.loyalty-muted { color: #76889e; font-size: 0.85rem; }
+.loyalty-positive { color: #0f8a4b; font-weight: 700; white-space: nowrap; }
+.loyalty-negative { color: #c2410c; font-weight: 700; white-space: nowrap; }
+.loyalty-warning { color: #b45309; background: #fff7ed; border: 1px solid #fed7aa; border-radius: 10px; padding: 10px 12px; font-size: 0.88rem; }
+
+/* ─── Activación ─── */
+.loyalty-enroll { text-align: center; max-width: 520px; margin: 0 auto; padding: 12px 0; }
+.loyalty-enroll__icon { width: 56px; height: 56px; margin: 0 auto 12px; border-radius: 16px; display: grid; place-items: center; background: linear-gradient(135deg, #0b7eb5, #0a4f7a); color: #fff; }
+.loyalty-enroll__icon svg { width: 28px; height: 28px; }
+.loyalty-enroll h3 { margin: 0 0 6px; }
+.loyalty-enroll .loyalty-earn-list { text-align: left; margin: 16px 0 20px; }
+.loyalty-enroll__btn { max-width: 280px; margin: 0 auto; }
+
+.loyalty-earn-list { list-style: none; padding: 0; margin: 0 0 20px; display: grid; gap: 8px; }
+.loyalty-earn-list li { background: #f4f8fc; border-radius: 10px; padding: 10px 12px; font-size: 0.9rem; color: #334155; }
+.loyalty-earn-list strong { color: #0b7eb5; margin-right: 4px; }
+
+/* ─── Tarjeta ─── */
+.loyalty-layout { display: grid; grid-template-columns: minmax(280px, 400px) 1fr; gap: 28px; align-items: start; }
+.loyalty-layout h3 { margin: 0 0 10px; font-size: 1rem; }
+.loyalty-layout h3:not(:first-child) { margin-top: 20px; }
+
+.loyalty-card {
+  position: relative; overflow: hidden; border-radius: 20px; padding: 20px 20px 16px; color: #fff;
+  background: linear-gradient(135deg, #0b7eb5 0%, #0a4f7a 60%, #08324f 100%);
+  box-shadow: 0 18px 40px rgba(10, 79, 122, 0.28);
+  aspect-ratio: 1.586 / 1; display: flex; flex-direction: column; gap: 6px;
+}
+.loyalty-card::after { content: ''; position: absolute; right: -60px; top: -60px; width: 200px; height: 200px; border-radius: 50%; background: rgba(255, 255, 255, 0.08); pointer-events: none; }
+.loyalty-card[data-tier="plata"] { background: linear-gradient(135deg, #64748b 0%, #334155 60%, #1e293b 100%); }
+.loyalty-card[data-tier="oro"] { background: linear-gradient(135deg, #d4a017 0%, #a16207 55%, #713f12 100%); }
+.loyalty-card__top { display: flex; justify-content: space-between; align-items: center; }
+.loyalty-card__brand { font-family: 'Space Grotesk', sans-serif; font-weight: 800; letter-spacing: 0.12em; font-size: 0.95rem; }
+.loyalty-card__tier { background: rgba(255, 255, 255, 0.18); border-radius: 999px; padding: 3px 12px; font-size: 0.78rem; font-weight: 700; }
+.loyalty-card__points strong { font-size: 2rem; font-weight: 800; line-height: 1; margin-right: 6px; }
+.loyalty-card__points span { opacity: 0.85; font-size: 0.85rem; }
+.loyalty-card__name { font-weight: 600; opacity: 0.95; font-size: 0.92rem; }
+.loyalty-card__barcode { margin-top: auto; background: #fff; border-radius: 10px; padding: 8px 10px 6px; text-align: center; color: #0a101d; }
+.loyalty-card__barcode svg { width: 100%; height: 52px; display: block; }
+.loyalty-card__barcode span { display: block; font-family: ui-monospace, Consolas, monospace; font-size: 0.8rem; letter-spacing: 0.14em; margin-top: 3px; }
+.loyalty-card__hint { margin: 10px 0 14px; text-align: center; }
+
+.loyalty-progress { height: 8px; border-radius: 999px; background: #e5eef8; overflow: hidden; }
+.loyalty-progress__bar { height: 100%; background: linear-gradient(90deg, #0b7eb5, #22c55e); border-radius: inherit; }
+.loyalty-progress + .loyalty-muted { margin-top: 6px; }
+
+.loyalty-wallet-note { display: flex; gap: 8px; align-items: center; margin-top: 14px; padding: 10px 12px; border-radius: 10px; border: 1px dashed #cbd5e1; color: #64748b; font-size: 0.82rem; }
+.loyalty-wallet-note svg { width: 18px; height: 18px; flex-shrink: 0; }
+
+/* ─── Premios e historial ─── */
+.loyalty-reward-list, .loyalty-history { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
+.loyalty-reward-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid #e5eef8; border-radius: 12px; }
+.loyalty-reward-row div, .loyalty-history li div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.loyalty-reward-row div span, .loyalty-history li div span { color: #76889e; font-size: 0.8rem; }
+.loyalty-reward-row button:disabled { background: #eef2f6; color: #64748b; border-color: #e2e8f0; box-shadow: none; cursor: not-allowed; opacity: 1; }
+.loyalty-reward-row.is-ready { border-color: #86efac; background: #f0fdf4; }
+.loyalty-reward-status { font-size: 0.8rem; color: #64748b; text-align: right; }
+.loyalty-reward-row.is-ready .loyalty-reward-status { color: #15803d; font-weight: 600; }
+.loyalty-history li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 8px 0; border-bottom: 1px solid #f1f5f9; font-size: 0.88rem; }
+
+/* ─── Panel de caja ─── */
+.loyalty-rules-summary { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+.loyalty-rules-summary span { background: #eef6fc; color: #0a4f7a; border-radius: 999px; padding: 6px 12px; font-size: 0.82rem; }
+.loyalty-staff-card { padding: 20px; margin-bottom: 16px; }
+.loyalty-staff-card h2 { margin: 0 0 4px; font-size: 1.2rem; }
+.loyalty-staff-card h3 { margin: 0 0 10px; font-size: 1rem; }
+.loyalty-scan-row { display: flex; gap: 8px; flex-wrap: wrap; }
+.loyalty-scan-row .form-input { flex: 1 1 240px; font-family: ui-monospace, Consolas, monospace; letter-spacing: 0.08em; text-transform: uppercase; }
+.loyalty-scan-form .loyalty-muted { margin: 8px 0 0; }
+.loyalty-camera-wrap { margin-top: 12px; display: grid; gap: 8px; justify-items: start; }
+.loyalty-camera-wrap video { width: 100%; max-width: 420px; border-radius: 12px; background: #000; }
+.loyalty-staff-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+.loyalty-staff-grid .loyalty-staff-card { margin-bottom: 0; }
+.loyalty-staff-grid + .loyalty-staff-card { margin-top: 16px; }
+.loyalty-staff-head { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
+.loyalty-staff-head p { margin: 0; color: #64748b; font-size: 0.88rem; }
+.loyalty-tier-badge { background: #e0f2fe; color: #075985; border-radius: 999px; padding: 4px 12px; font-weight: 700; font-size: 0.8rem; white-space: nowrap; }
+.loyalty-tier-badge[data-tier="plata"] { background: #e2e8f0; color: #334155; }
+.loyalty-tier-badge[data-tier="oro"] { background: #fef3c7; color: #92400e; }
+.loyalty-balance { margin: 16px 0 4px; }
+.loyalty-balance strong { font-size: 2.2rem; font-weight: 800; color: #0a4f7a; margin-right: 8px; }
+.loyalty-visit-btn { margin: 12px 0 16px; }
+.loyalty-link-box { border-top: 1px solid #e5eef8; padding-top: 14px; }
+.loyalty-link-box p { font-size: 0.88rem; margin: 0 0 10px; }
+.loyalty-link-box .form-label { display: block; margin-bottom: 6px; }
+.loyalty-link-box .form-input { display: block; width: 100%; box-sizing: border-box; }
+.loyalty-rules-summary .loyalty-rules-warning { background: #fff7ed; color: #9a3412; border: 1px solid #fed7aa; }
+.loyalty-client-results { list-style: none; padding: 0; margin: 8px 0 0; display: grid; gap: 6px; }
+.loyalty-client-option { width: 100%; text-align: left; display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border: 1px solid #e5eef8; border-radius: 10px; background: #fff; cursor: pointer; }
+.loyalty-client-option:hover, .loyalty-client-option:focus-visible { border-color: #0b7eb5; background: #f4f8fc; }
+.loyalty-client-option span { color: #76889e; font-size: 0.8rem; }
+.loyalty-adjust-form { margin-top: 18px; border-top: 1px solid #e5eef8; padding-top: 14px; }
+.loyalty-adjust-fields { display: grid; grid-template-columns: 120px 1fr auto; gap: 8px; }
+
+.loyalty-settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin: 12px 0 8px; }
+.loyalty-setting-row { display: grid; grid-template-columns: 1fr 120px auto auto; gap: 8px; align-items: center; margin-bottom: 8px; }
+.loyalty-setting-row--tier { grid-template-columns: 1fr 140px auto; }
+.loyalty-check { display: inline-flex; gap: 6px; align-items: center; font-size: 0.88rem; white-space: nowrap; }
+#loyalty-settings-form h3 { margin-top: 18px; }
+
+@media (max-width: 760px) {
+  .loyalty-layout { grid-template-columns: 1fr; }
+  .loyalty-adjust-fields, .loyalty-setting-row, .loyalty-setting-row--tier { grid-template-columns: 1fr 1fr; }
+}

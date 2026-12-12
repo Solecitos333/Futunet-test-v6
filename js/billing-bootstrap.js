@@ -139,6 +139,9 @@
       });
       Promise.resolve(ERPBilling.init(billingUser)).then(function () {
         ERPExtensions.init(billingUser);
+        if (window.FutunetLoyaltyStaff) {
+          try { FutunetLoyaltyStaff.init(billingUser); } catch (error) { console.warn('No se pudo iniciar Fidelidad.', error); }
+        }
         return ERPBillingWorkflows.init(billingUser);
       }).catch(function (error) {
         console.error('No se pudieron iniciar todos los módulos de facturación.', error);
@@ -230,6 +233,8 @@
             ERPBilling.loadSettingsForm();
           } else if (target === 'commercial') {
             ERPBillingWorkflows.load();
+          } else if (target === 'loyalty' && window.FutunetLoyaltyStaff) {
+            FutunetLoyaltyStaff.load().catch(function (error) { console.warn('Fidelidad', error); });
           } else if (['alerts', 'receivables', 'purchases', 'banking', 'inventory-audit'].includes(target)) {
             ERPExtensions.load(target);
           }

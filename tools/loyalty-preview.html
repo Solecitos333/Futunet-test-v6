@@ -1,0 +1,92 @@
+<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Prueba local de fidelidad</title>
+<link rel="stylesheet" href="../css/facturacion.css"><link rel="stylesheet" href="../css/loyalty.css">
+<style>
+ body { font-family: Outfit, system-ui, sans-serif; background: #f4f8fc; margin: 0; }
+ .preview-wrap { max-width: 1100px; margin: 0 auto; padding: 24px; }
+ .preview-nav a { margin-right: 12px; }
+ .up-card { background: #fff; border-radius: 20px; padding: 28px; box-shadow: 0 8px 30px rgba(10,112,162,.08); }
+ .up-empty { text-align: center; color: #76889e; padding: 24px; }
+ .up-btn-save { display: block; width: 100%; padding: 12px; border: 0; border-radius: 12px; background: #0b7eb5; color: #fff; font-weight: 700; cursor: pointer; }
+ .admin-panel { display: block; }
+ #preview-toasts { position: fixed; right: 16px; bottom: 16px; display: grid; gap: 8px; z-index: 9999; }
+ #preview-toasts div { background: #0a101d; color: #fff; padding: 10px 14px; border-radius: 10px; font-size: .9rem; max-width: 360px; }
+</style>
+<script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore-compat.js"></script>
+<script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script></head>
+<body><div class="preview-wrap">
+ <h1>Prueba local · Fidelidad</h1>
+ <p>Datos ficticios en emuladores con las reglas reales de <code>firestore.rules</code>. Esta herramienta no se publica.</p>
+ <nav class="preview-nav"><a href="?actor=customer">Vista cliente (Mi cuenta)</a><a href="?actor=staff">Vista caja (Facturación)</a></nav>
+ <p id="preview-session" role="status">Conectando…</p>
+ <div id="preview-root"></div>
+</div>
+<div id="preview-toasts" aria-live="polite"></div>
+<script>
+if (!['localhost', '127.0.0.1'].includes(location.hostname)) throw new Error('Solo se permite ejecutar esta prueba en localhost.');
+const actor = new URLSearchParams(location.search).get('actor') === 'staff' ? 'staff' : 'customer';
+const email = actor === 'staff' ? 'caja@loyalty.test' : 'cliente@loyalty.test';
+firebase.initializeApp({ apiKey: 'demo-key', projectId: 'demo-futunet-support', authDomain: 'demo-futunet-support.firebaseapp.com' });
+firebase.auth().useEmulator('http://127.0.0.1:9098', { disableWarnings: true });
+firebase.firestore().useEmulator('127.0.0.1', 8088);
+window.FutunetFirebase = { db: firebase.firestore() };
+localStorage.setItem('active_company_code', 'FUTUNETSRL');
+window.ERPBilling = {
+  showToast(message) {
+    const node = document.createElement('div');
+    node.textContent = message;
+    document.getElementById('preview-toasts').appendChild(node);
+    setTimeout(() => node.remove(), 5000);
+  },
+  confirmAction: async () => true
+};
+let previewUser, previewProfile;
+window.FutunetAuth = {
+  getCurrentUser: () => previewUser,
+  getUserData: () => previewProfile,
+  authReady: firebase.auth().setPersistence(firebase.auth.Auth.Persistence.SESSION)
+    .then(() => firebase.auth().signInWithEmailAndPassword(email, 'local-preview-only'))
+    .then(async credential => {
+      previewUser = credential.user;
+      previewProfile = (await firebase.firestore().collection('users').doc(previewUser.uid).get()).data();
+      document.getElementById('preview-session').textContent = 'Sesión de prueba: ' + email;
+    })
+    .catch(error => { document.getElementById('preview-session').textContent = error.message; throw error; })
+};
+
+function loadScript(src) {
+  return new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = src; script.onload = resolve; script.onerror = reject;
+    document.body.appendChild(script);
+  });
+}
+
+(async () => {
+  await loadScript('../js/billing-core.js');
+  await loadScript('../js/loyalty-core.js');
+  await loadScript('../js/loyalty-service.js');
+  const root = document.getElementById('preview-root');
+  if (actor === 'customer') {
+    root.innerHTML = '<div class="up-panel is-active" data-up-panel="loyalty"><div class="up-card"><div id="loyalty-card-root"></div></div></div>';
+    await loadScript('../js/loyalty-card.js');
+    return;
+  }
+  // Toma el panel real de facturacion.html para que la prueba use el mismo marcado.
+  const html = await (await fetch('../facturacion.html')).text();
+  const panel = new DOMParser().parseFromString(html, 'text/html').getElementById('panel-loyalty');
+  panel.classList.add('is-active');
+  root.appendChild(panel);
+  const simulate = document.createElement('button');
+  simulate.type = 'button'; simulate.className = 'admin-btn admin-btn-secondary'; simulate.id = 'preview-simulate-payment';
+  simulate.textContent = 'Simular: se cobró la factura FAC-0001 (a tiempo)';
+  simulate.addEventListener('click', () => document.dispatchEvent(new CustomEvent('futunet:invoices-paid', { detail: { invoiceIds: ['factura-demo'], companyCode: 'FUTUNETSRL' } })));
+  root.prepend(simulate);
+  await loadScript('../js/loyalty-staff.js');
+  await window.FutunetAuth.authReady;
+  FutunetLoyaltyStaff.init(previewProfile);
+  await FutunetLoyaltyStaff.load();
+  if (window.lucide) lucide.createIcons();
+})().catch(error => { document.getElementById('preview-session').textContent = 'Error: ' + error.message; console.error(error); });
+</script></body></html>

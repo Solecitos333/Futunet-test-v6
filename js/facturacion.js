@@ -4026,6 +4026,7 @@ window.ERPBilling = (function () {
         timestamp: firebase.firestore.FieldValue.serverTimestamp()
       };
 
+      let invoiceBecamePaid = false;
       await db.runTransaction(async transaction => {
         const invSnap = await transaction.get(invRef);
         if (!invSnap.exists) throw new Error('La factura ya no existe.');
@@ -4044,6 +4045,7 @@ window.ERPBilling = (function () {
         }
         const newPaidAmount = BillingCore.roundMoney(previousPaid + amount);
         const nextStatus = BillingCore.paymentStatus(netTotal, newPaidAmount - refunded) === 'paid' ? 'paid' : 'partial';
+        invoiceBecamePaid = nextStatus === 'paid';
 
         transaction.set(paymentRef, paymentData);
         transaction.update(invRef, {
@@ -4081,6 +4083,9 @@ window.ERPBilling = (function () {
       viewInvoice(invoiceId);
       showToast('Cobro registrado correctamente.', 'success');
       document.dispatchEvent(new CustomEvent('erp:document-event', { detail: { documentId: invoiceId, action: 'payment_registered', summary: `Cobro de ${formatMoney(amount)} por ${method}.` } }));
+      if (invoiceBecamePaid) {
+        document.dispatchEvent(new CustomEvent('futunet:invoices-paid', { detail: { invoiceIds: [invoiceId], companyCode: activeCompanyCode } }));
+      }
     } catch (err) {
       console.error(err);
       showToast('No se pudo registrar el cobro: ' + err.message, 'danger');
@@ -6315,6 +6320,7 @@ window.ERPBilling = (function () {
     const amountVal = BillingCore.roundMoney(Number(getVal('form-abono-amount')) || 0);
     const method = getVal('form-abono-method');
     const notes = sanitizeErpInput(getVal('form-abono-notes'), 500);
+    const abonoInvoiceIds = [];
 
     if (!clientId || !Number.isFinite(amountVal) || amountVal <= 0) {
       showToast('Por favor, ingrese un monto válido.', 'warning');
@@ -6393,10 +6399,14 @@ window.ERPBilling = (function () {
         }
 
         let remainingAbono = amountVal;
+        abonoInvoiceIds.length = 0;
         for (const invoice of freshInvoices) {
           if (remainingAbono <= 0.009) break;
           const paymentAmount = BillingCore.roundMoney(Math.min(remainingAbono, invoice.pending));
           const newPaidAmount = BillingCore.roundMoney(Number(invoice.paidAmount || 0) + paymentAmount);
+          if (BillingCore.paymentStatus(invoiceNetTotal(invoice), newPaidAmount - Number(invoice.refundedAmount || 0)) === 'paid') {
+            abonoInvoiceIds.push(invoice.id);
+          }
           const paymentRef = db.collection(collectionPayments).doc();
           transaction.update(invoice.ref, {
             paidAmount: newPaidAmount,
@@ -6432,6 +6442,9 @@ window.ERPBilling = (function () {
 
       showToast(`Abono de RD$ ${amountVal.toFixed(2)} registrado con éxito.`, 'success');
       closeModal('modal-general-abono');
+      if (abonoInvoiceIds.length) {
+        document.dispatchEvent(new CustomEvent('futunet:invoices-paid', { detail: { invoiceIds: abonoInvoiceIds.slice(), companyCode: activeCompanyCode } }));
+      }
 
       // Refresh data and UI
       await fetchAllData();

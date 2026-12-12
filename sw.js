@@ -322,6 +322,10 @@ self.addEventListener('fetch', event => {
     '/js/user-panel.js',
     '/js/financing.js',
     '/js/public-quote.js',
+    '/js/loyalty-core.js',
+    '/js/loyalty-service.js',
+    '/js/loyalty-staff.js',
+    '/js/loyalty-card.js',
     '/ai/js/ai-app.js',
     '/ai/js/ai-gemini.js',
     '/ai/js/ai-memory.js'
