@@ -1528,6 +1528,9 @@ function initAnnouncementBar() {
     };
   }
 
+  // No anunciar campañas vencidas: el carrito ya rechaza su cupón.
+  if (!campaign.endDate || campaign.endDate.getTime() <= now.getTime()) return;
+
   const bar = document.createElement('div');
   bar.id = 'promo-announcement-bar';
   bar.className = 'promo-announcement-bar';
@@ -1626,7 +1629,8 @@ function initAnnouncementBar() {
     if (!timerText) return;
     const diff = campaign.endDate.getTime() - new Date().getTime();
     if (diff <= 0) {
-      timerText.textContent = '¡Últimas horas!';
+      bar.classList.add('is-hidden');
+      clearInterval(timerId);
       return;
     }
     const days = Math.floor(diff / (1000 * 60 * 60 * 24));
@@ -1635,8 +1639,8 @@ function initAnnouncementBar() {
     timerText.textContent = `${days}d ${hours}h ${mins}m restantes`;
   }
 
+  const timerId = setInterval(updateTimer, 60000);
   updateTimer();
-  setInterval(updateTimer, 60000);
 }
 
 /* -------------------------------------------------------------
